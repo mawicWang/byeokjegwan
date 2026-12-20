@@ -194,6 +194,35 @@ eval 日志加 vs_{opp}_by_side（JP/MING 各 n/2 局胜数）。
 sims_per_s 1392-1691、每迭代新增约 600 样本（旧 293）；自对弈不再完全被训练掩盖（wait 22-27s），
 属 sims 翻倍的预期代价。观察点：iter200/225 评估看 vloss 是否下探、JP 执子是否破 0。
 
+## 三处训练细节修正（用户逐行审计后要求，已落地）
+1. --train-sims 语义错位修正（rl/az_train.py）：原实现把 --train-sims 传给评估、
+   自博弈只用 --sims。现 --sims 默认128（自博弈/训练数据预算），--train-sims 降为
+   兼容别名（显式给出覆盖 --sims），新增 --eval-sims 默认128 统一评估。
+   未采用 Playout Cap（用户给的二选一，选直接提预算；并行下吞吐可承受）。
+2. board[29] 由"相邻敌军"（与一层 HexConv 冗余）改为敌方下回合威胁图：
+   未激活且无畏战锁定的敌军，普通半径2（移动1+攻击1）、晴天骑兵半径3（奔袭2+攻击1，
+   雨天退回2）；保守上界不模拟路径阻挡。预计算 _THREAT_R2/_THREAT_R3
+   （H.cells_within）。验证：独立复算逐格一致、邻1全覆盖、维度1712不变。
+3. g[10] 改 (index+1)/_N_UNITS，空队列=0 不再与0号单位李如松混淆。
+pass 语义核实（core/bjg_core/state.py:396-408,608-610 + docs/规则规格.md:116,168）：
+   单方 pass 锁定本回合（_begin_turn 清空 passed），双方皆 pass/无可动才结束阶段——
+   与规格"双方连续放弃则阶段结束"一致；规格116行另有"全部激活也结束"分支。
+   项目内无原版规则书 PDF，"第9页原文"无法逐字核对，以规则规格为唯一依据（既有约束）。
+续训处理：特征语义变化 → --buffer 0 清空旧样本池（30000条旧语义样本全弃），
+   权重保留（平面数/维度不变），新特征样本重新积累；lr 5e-4 不变。
+进程：proc_154（caffeinate，resume iter190，--sims 128 --eval-sims 128 --buffer 30000
+--reset-buffer）。插曲：首次用 --buffer 0 清池把容量也设成0，add_game 弹空队列崩溃
+（proc_151 exit1）→ 新增 --reset-buffer 开关与容量解耦后重启正常。
+重启后 iter192-193：iter_s ~30s、sims_per_s 2179-2349、新语义样本 ~590/迭代入池。
+切换前 iter175 评估（20局制首轮）：vs_random 17:3。
+
+## TensorBoard 停更修复（用户报告 6016 不动）
+根因：az_dashboard.py convert() 用 buffer 差分当迭代决策数；--reset-buffer 清空+30000
+上限裁剪后差分为负 → game_length.avg 负 → 直方图负索引越界 IndexError → 刷新循环
+(proc_108) 每分钟崩一次，14:44 起停写。TB 服务(proc_84)本身正常。
+修复：decisions=max(0,差分)（裁剪迭代吞吐如实记0不造数）；直方图索引 clamp 边界。
+验证：刷新循环恢复 +90 iters（至 iter202），事件文件 15:38 恢复写入，网页30s自动重载。
+
 ## 约束
 - pip 用 `-i https://mirrors.aliyun.com/pypi/simple/`；python=.venv/bin/python。
 - 规则唯一依据 docs/规则规格.md；bombard 固定 False。

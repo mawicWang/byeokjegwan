@@ -66,8 +66,10 @@ def convert(log_path: Path, out_dir: Path):
                 if v is not None:
                     last_eval[k] = v
             ei += 1
-        total_states += rec["buffer"] - (rows[-1]["_buf"] if rows else 0)
-        decisions = rec["buffer"] - (rows[-1]["_buf"] if rows else 0)
+        # buffer 差分在裁剪/清空后会为负（淘汰旧样本），截断为 0：
+        # 该迭代新增样本数不可从 buffer 恢复，吞吐记 0 而非造数
+        decisions = max(0, rec["buffer"] - (rows[-1]["_buf"] if rows else 0))
+        total_states += decisions
         rows.append({
             "_buf": rec["buffer"],
             "step": rec["iter"],
@@ -106,7 +108,7 @@ def convert(log_path: Path, out_dir: Path):
     # 官方 HistogramNumbered 是稠密列表（索引=值）；局长用迭代均值近似分桶
     max_len = max(int(round(r["game_length"]["avg"])) for r in rows) + 1
     for r in rows:
-        gl = int(round(r["game_length"]["avg"]))
+        gl = max(0, min(int(round(r["game_length"]["avg"])), max_len - 1))
         hist = [0] * max_len
         hist[gl] = start_args.get("games_per_iter", 1)
         r["game_length_hist"] = hist

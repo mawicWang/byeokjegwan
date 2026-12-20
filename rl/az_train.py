@@ -433,9 +433,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--iters", type=int, default=200)
     ap.add_argument("--games-per-iter", type=int, default=4)
-    ap.add_argument("--sims", type=int, default=64)
+    ap.add_argument("--sims", type=int, default=128,
+                    help="自博弈搜索预算（生成训练数据）")
     ap.add_argument("--train-sims", type=int, default=None,
-                    help="评估用搜索预算（默认=sims）")
+                    help="兼容旧参数名：--sims 的别名（显式给出时覆盖 --sims）")
+    ap.add_argument("--eval-sims", type=int, default=128,
+                    help="评估用搜索预算")
     ap.add_argument("--steps-per-iter", type=int, default=32)
     ap.add_argument("--batch", type=int, default=128)
     ap.add_argument("--lr", type=float, default=1e-3)
@@ -447,6 +450,8 @@ def main():
     ap.add_argument("--opp-prob", type=float, default=0.25,
                     help="自博弈中混入启发式对手的对局比例（H2 破坍缩）")
     ap.add_argument("--buffer", type=int, default=150000)
+    ap.add_argument("--reset-buffer", action="store_true",
+                    help="续训时清空旧样本（特征语义变化时用），容量仍由 --buffer 决定")
     ap.add_argument("--eval-every", type=int, default=25)
     ap.add_argument("--eval-games", type=int, default=10)
     ap.add_argument("--checkpoint-every", type=int, default=10)
@@ -503,6 +508,8 @@ def main():
         for pg in opt.param_groups:
             pg["lr"] = args.lr
         n_before = len(buffer)
+        if args.reset_buffer:
+            buffer.trim_to(0)  # 特征语义变化：旧样本全弃
         buffer.trim_to(args.buffer)  # 容量调小时立即淘汰最旧样本
         log({"event": "resume", "from": args.resume, "iter": start_iter,
              "buffer": len(buffer), "trimmed": n_before - len(buffer),
@@ -510,7 +517,11 @@ def main():
     log({"event": "start", "args": vars(args), "params": count_params(net),
          "out": str(out_dir)})
 
-    train_sims = args.train_sims or args.sims
+    # 语义修正：--train-sims 是 --sims 的兼容别名（自博弈预算）；
+    # 评估统一用 --eval-sims（默认128）。
+    if args.train_sims is not None:
+        args.sims = args.train_sims
+    eval_sims = args.eval_sims
     noise = (args.noise_eps, args.noise_alpha)
     total_games = 0
     total_decisions = 0
@@ -594,13 +605,13 @@ def main():
             for opp in ("random", "heuristic"):
                 for g in range(args.eval_games):
                     model_side = JP if g % 2 == 0 else MING
-                    eval_jobs.append((int(rng.randint(1 << 30)), train_sims,
+                    eval_jobs.append((int(rng.randint(1 << 30)), eval_sims,
                                       opp, model_side, False, args.uct_c,
                                       ev_version))
                     job_meta.append(opp)
             for g in range(max(2, args.eval_games // 2)):
                 model_side = JP if g % 2 == 0 else MING
-                eval_jobs.append((int(rng.randint(1 << 30)), train_sims,
+                eval_jobs.append((int(rng.randint(1 << 30)), eval_sims,
                                   "heuristic", model_side, True, args.uct_c,
                                   ev_version))
                 job_meta.append("greedy")

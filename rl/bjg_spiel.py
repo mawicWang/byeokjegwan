@@ -60,7 +60,7 @@ _PLAYER_OF_SIDE = {JP: 0, MING: 1}
 # 19 静态: hill, star, ring6, within2, bridge_cell,
 #         stream_dir×6, bridge_dir×6, own_entry, enemy_entry
 # 11 动态: own_formed, own_disrupted, enemy_formed, enemy_disrupted,
-#         atk/3, df/9, activated, cavalry, fear, key_target, adjacent_enemy
+#         atk/3, df/9, activated, cavalry, fear, key_target, enemy_threat
 N_PLANES = 30
 BOARD_SHAPE = (N_PLANES, _ROWS, _COLS)
 # 全局 17 + 单位表 15×5(offboard_ready, dead, fear, onboard, formed)
@@ -68,6 +68,13 @@ N_GLOBAL = 17 + 5 * _N_UNITS
 OBS_SHAPE = (N_PLANES * _ROWS * _COLS + N_GLOBAL,)
 
 _STAR_RING6 = set(H.neighbors(D.STAR, _ROWS, _COLS))
+
+# board[29] 敌方威胁图预计算：
+# 普通未激活敌军 = 原地攻击(邻1) ∪ 移动1格后攻击(邻2) → 半径2；
+# 晴天骑兵奔袭 = 移动2格后攻击 → 半径3（雨天失去奔袭，退回半径2）。
+# 保守上界：不模拟地形/路径阻挡，宁多标不漏标。
+_THREAT_R2 = {cell: H.cells_within(cell, 2, _ROWS, _COLS) for cell in _CELLS}
+_THREAT_R3 = {cell: H.cells_within(cell, 3, _ROWS, _COLS) for cell in _CELLS}
 _STAR_WITHIN2 = set(H.cells_within(D.STAR, 2, _ROWS, _COLS))
 
 
@@ -440,7 +447,6 @@ class BjgObserver:
         for idx in _ENTRY_IDX[enemy]:
             board[18].flat[idx] = 1.0
         # 动态单位平面
-        occ_enemy = set()
         for u in s.units.values():
             if u.status != ONBOARD or u.cell is None:
                 continue
@@ -451,18 +457,21 @@ class BjgObserver:
                 board[19 if formed else 20, r, c] = 1.0
             else:
                 board[21 if formed else 22, r, c] = 1.0
-                occ_enemy.add(u.cell)
             board[23, r, c] = u.atk / 3.0
             board[24, r, c] = u.df / 9.0
             board[25, r, c] = 1.0 if u.activated else 0.0
             board[26, r, c] = 1.0 if u.spec["cavalry"] else 0.0
             board[27, r, c] = 1.0 if gm._fear(u) else 0.0
             board[28, r, c] = 1.0 if u.uid in _KEY_TARGETS else 0.0
-        for cell in occ_enemy:
-            for nb in H.neighbors(cell, _ROWS, _COLS):
-                u = gm.unit_at(nb)
-                if u is not None and u.side != enemy:
-                    board[29, nb[0], nb[1]] = 1.0
+        # board[29]：敌方下回合可攻击威胁图。未激活且无畏战锁定的敌军，
+        # 普通半径2（移动1+攻击1），晴天骑兵半径3（奔袭2+攻击1）。
+        for u in s.units.values():
+            if (u.side != enemy or u.status != ONBOARD or u.cell is None
+                    or u.activated or gm._fear(u)):
+                continue
+            raid = u.spec["cavalry"] and s.weather == CLEAR
+            for cell in (_THREAT_R3 if raid else _THREAT_R2)[u.cell]:
+                board[29, cell[0], cell[1]] = 1.0
         # 全局向量
         g = self.dict["global"]
         g.fill(0.0)
@@ -471,7 +480,7 @@ class BjgObserver:
         g[2] = ((s.morale - 1) / 7.0 if pov == JP else (8 - s.morale) / 7.0)
         g[3 + _PHASES.index(s.phase)] = 1.0
         g[9] = 1.0 if pov == JP else 0.0
-        g[10] = (_UNIT_IDS.index(s.advance_queue[0]) / (_N_UNITS - 1)
+        g[10] = ((_UNIT_IDS.index(s.advance_queue[0]) + 1) / _N_UNITS
                  if s.advance_queue else 0.0)
         g[11] = len(s.advance_queue) / 3.0
         g[12] = sum(1 for u in s.units.values()
