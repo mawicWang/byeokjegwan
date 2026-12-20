@@ -1,0 +1,46 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# ===== 训练产物 / 模型日志 =====
+# 这些目录存放 checkpoint、tensorboard 事件、评估记录，体积达数十 GB，不入库
+runs/
+runs_az/
+runs_smoke/
+runs_run3_archived/
+tmp_preview/
+
+# 散落的运行日志
+*.log
+
+# 模型权重与检查点
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.safetensors
+
+# 训练/评估产生的结构化记录
+*.jsonl
+
+# ===== Godot 编辑器缓存 =====
+# .godot/ 为引擎自动生成的导入缓存，克隆后会自动重建
+.godot/
+godot/.godot/
+
+# ===== 调试用中间图片 =====
+# tools/ 下的截图是地图校准、覆盖层检查的一次性调试产物（约 24MB），不入库
+tools/*.png
+
+# ===== 系统文件 =====
+.DS_Store
+Thumbs.db
