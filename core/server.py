@@ -110,6 +110,17 @@ class Server:
         if cmd == "load":
             self.game = Game.deserialize(req["state"])
             resp = {"ok": True, "obs": self.game.obs()}
+            if "banner" in req:
+                resp["banner"] = req["banner"]
+            self._broadcast(resp, exclude=conn)
+            return resp
+        if cmd == "reload_terrain":
+            warnings = D.reload_terrain()
+            if self.game is not None:
+                self.game._legal_cache = None
+            resp = {"ok": True, "static": static_payload(), "warnings": warnings}
+            if self.game is not None:
+                resp["obs"] = self.game.obs()
             self._broadcast(resp, exclude=conn)
             return resp
         if cmd == "quit":

@@ -20,7 +20,7 @@
   "initial": {
     "morale": 5,
     "zhadashou": [2, 2],
-    "tachibana_options": [[1, 2], [1, 3]]
+    "tachibana_options": [[1, 1], [1, 2]]
   },
   "notes": {
     "counter_entry_mismatch": "黑田长政棋子印四/吉川广家印二/石田三成印五，与增援表(1/3/4)不符，以增援表为准。",

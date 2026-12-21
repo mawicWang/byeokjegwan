@@ -86,7 +86,8 @@ class NetworkEvaluator(mcts.Evaluator):
         assert not state.is_terminal()
         assert not state.is_chance_node()
         _, value = self._get(state)
-        return np.array([value, -value])
+        return (np.array([value, -value]) if state.current_player() == JP
+                else np.array([-value, value]))
 
     def prior(self, state):
         if state.is_chance_node():
@@ -198,12 +199,16 @@ class ReplayBuffer:
         idx = rng.randint(0, len(self.obs), size=batch)
         obs = np.stack([self.obs[i] for i in idx])
         target = np.zeros((batch, N_ACTIONS), np.float32)
+        legal_mask = np.zeros((batch, N_ACTIONS), dtype=np.bool_)
         vals = np.zeros(batch, np.float32)
         for b, i in enumerate(idx):
-            target[b, self.acts[i]] = self.probs[i]
+            acts_i = self.acts[i]
+            target[b, acts_i] = self.probs[i]
+            legal_mask[b, acts_i] = True
             vals[b] = self.vals[i]
         board, glob = obs_batch_to_tensors(list(obs))
-        return board, glob, torch.from_numpy(target), torch.from_numpy(vals)
+        return (board, glob, torch.from_numpy(target),
+                torch.from_numpy(legal_mask), torch.from_numpy(vals))
 
     def trim_to(self, n):
         """只保留最近 n 条样本（淘汰早期低质量对局）。"""
@@ -257,9 +262,11 @@ def self_play(game, net, rng, sims, temp_moves, uct_c, noise, opp_prob=0.0,
         decisions += 1
     returns = state.returns()
     if records is not None:
+        opp_side_name = None if opp_side is None else ("JP" if opp_side == JP else "MING")
         records.append({"initial": initial, "history": history,
                         "returns": [float(x) for x in returns],
-                        "opp": "heuristic" if opp_side is not None else "self"})
+                        "opp": "heuristic" if opp_side is not None else "self",
+                        "opp_side": opp_side_name})
     return samples, float(returns[JP]), decisions, bot._evaluator
 
 
@@ -269,13 +276,16 @@ def train_steps(net, opt, buffer, rng, n_steps, batch, device):
     torch.set_grad_enabled(True)
     stats = {"loss": 0.0, "ploss": 0.0, "vloss": 0.0}
     for _ in range(n_steps):
-        board, glob, target, vals = buffer.sample(batch, rng)
+        board, glob, target, legal_mask, vals = buffer.sample(batch, rng)
         board, glob = board.to(device), glob.to(device)
-        target, vals = target.to(device), vals.to(device)
+        target, legal_mask, vals = (target.to(device), legal_mask.to(device),
+                                    vals.to(device))
         logits, value = net(board, glob)
-        mask = target.sum(dim=-1) > 0
-        logp = F.log_softmax(logits, dim=-1)
-        ploss = -(target[mask] * logp[mask]).sum(dim=-1).mean()
+        # Masked log_softmax：仅在当前状态合法动作集合上计算交叉熵，与 MCTS prior() 严格一致
+        masked_logits = logits.masked_fill(~legal_mask, -1e9)
+        logp = F.log_softmax(masked_logits, dim=-1)
+        valid = target.sum(dim=-1) > 0
+        ploss = -(target[valid] * logp[valid]).sum(dim=-1).mean()
         vloss = F.mse_loss(value, vals)
         loss = ploss + vloss
         opt.zero_grad(set_to_none=True)
@@ -455,6 +465,8 @@ def main():
     ap.add_argument("--eval-every", type=int, default=25)
     ap.add_argument("--eval-games", type=int, default=10)
     ap.add_argument("--checkpoint-every", type=int, default=10)
+    ap.add_argument("--snapshot-every", type=int, default=20,
+                    help="每 N 轮保存纯权重轻量快照供 Elo 天梯联赛用（0=关闭）")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--workers", type=int, default=4,
                     help="并行自对弈进程数；0=串行旧路径")
@@ -470,6 +482,7 @@ def main():
         args.iters = 3
         args.games_per_iter = 2
         args.sims = 16
+        args.eval_sims = 16
         args.steps_per_iter = 10
         args.batch = 32
         args.eval_every = 3
@@ -485,6 +498,12 @@ def main():
     out_dir = Path(args.out) if args.out else ROOT / "runs_az" / stamp
     out_dir.mkdir(parents=True, exist_ok=True)
     log_path = out_dir / "log.jsonl"
+    tb_writer = None
+    try:
+        from torch.utils.tensorboard import SummaryWriter
+        tb_writer = SummaryWriter(log_dir=str(out_dir / "tb"))
+    except Exception:
+        tb_writer = None
 
     def log(rec):
         rec["t"] = round(time.time() - T0, 1)
@@ -514,18 +533,18 @@ def main():
         log({"event": "resume", "from": args.resume, "iter": start_iter,
              "buffer": len(buffer), "trimmed": n_before - len(buffer),
              "lr": args.lr})
-    log({"event": "start", "args": vars(args), "params": count_params(net),
-         "out": str(out_dir)})
-
     # 语义修正：--train-sims 是 --sims 的兼容别名（自博弈预算）；
     # 评估统一用 --eval-sims（默认128）。
     if args.train_sims is not None:
         args.sims = args.train_sims
     eval_sims = args.eval_sims
+    log({"event": "start", "args": vars(args), "params": count_params(net),
+         "out": str(out_dir)})
+
     noise = (args.noise_eps, args.noise_alpha)
-    total_games = 0
+    total_games = int(stats_hist.get("games", 0))
     total_decisions = 0
-    jp_wins = 0
+    jp_wins = int(stats_hist.get("jp_wins_sp", 0))
 
     # 并行自对弈池（spawn；worker 单线程，主进程训练用 args.threads 线程）
     pool = None
@@ -536,9 +555,10 @@ def main():
 
     def submit_play(version):
         """派发一迭代的自对弈任务；权重按版本独立写盘，worker 按版本加载。"""
-        _write_weights(out_dir, net, version)
+        sp_version = f"sp{version}"
+        _write_weights(out_dir, net, sp_version)
         sp_args = [(int(rng.randint(1 << 30)), args.sims, args.temp_moves,
-                    args.uct_c, noise, args.opp_prob, version)
+                    args.uct_c, noise, args.opp_prob, sp_version)
                    for _ in range(args.games_per_iter)]
         return pool.map_async(_sp_worker, sp_args)
 
@@ -593,10 +613,28 @@ def main():
                "infer": infer_calls, "cache_hits": cache_hits,
                **{k: round(v, 4) for k, v in losses.items()}}
         log(rec)
+        if tb_writer is not None:
+            tb_writer.add_scalar("loss/total", rec["loss"], it)
+            tb_writer.add_scalar("loss/policy", rec["ploss"], it)
+            tb_writer.add_scalar("loss/value", rec["vloss"], it)
+            tb_writer.add_scalar("selfplay/jp_winrate", rec["jp_winrate_sp"], it)
+            tb_writer.add_scalar("selfplay/buffer_size", rec["buffer"], it)
+            tb_writer.add_scalar("perf/sims_per_s", rec["sims_per_s"], it)
+            tb_writer.add_scalar("perf/iter_s", rec["iter_s"], it)
+            tb_writer.add_scalar("perf/cache_hit_rate",
+                                 cache_hits / max(infer_calls + cache_hits, 1), it)
+            tb_writer.flush()
         if it % args.checkpoint_every == 0 or it == args.iters:
             save_checkpoint(out_dir / "checkpoint.pt", net, opt, it, buffer,
                             rng, None, {"jp_wins_sp": jp_wins,
                                         "games": total_games})
+        if args.snapshot_every > 0 and (it % args.snapshot_every == 0 or it == args.iters):
+            snap_dir = out_dir / "snapshots"
+            snap_dir.mkdir(parents=True, exist_ok=True)
+            sp = snap_dir / f"net_iter{it:04d}.pt"
+            tmp_sp = str(sp) + ".tmp"
+            torch.save({"net": net.state_dict(), "iter": it}, tmp_sp)
+            os.replace(tmp_sp, sp)
         if it % args.eval_every == 0 or it == args.iters:
             t_ev = time.time()
             ev_rec = {"event": "eval", "iter": it}
@@ -619,7 +657,7 @@ def main():
                 _write_weights(out_dir, net, ev_version)
                 ev_results = pool.map(_eval_worker, eval_jobs)
             else:
-                ev_results = [_eval_one(game, net, *j) for j in eval_jobs]
+                ev_results = [_eval_one(game, net, *j[:-1]) for j in eval_jobs]
             wins_by = {"random": 0, "heuristic": 0, "greedy": 0}
             cnt_by = {"random": 0, "heuristic": 0, "greedy": 0}
             det_by = {"random": [], "heuristic": []}
@@ -643,12 +681,32 @@ def main():
             ev_rec["greedy_vs_heuristic"] = f"{gw}:{gn - gw}"
             ev_rec["eval_s"] = round(time.time() - t_ev, 1)
             log(ev_rec)
+            if tb_writer is not None:
+                for opp in ("random", "heuristic"):
+                    w, n = wins_by[opp], cnt_by[opp]
+                    if n > 0:
+                        tb_writer.add_scalar(f"eval/vs_{opp}", w / n, it)
+                    for side in ("JP", "MING"):
+                        ds = [d for d in det_by[opp] if d["side"] == side]
+                        if ds:
+                            tb_writer.add_scalar(f"eval/vs_{opp}_{side}",
+                                                 sum(d["win"] for d in ds) / len(ds), it)
+                if gn > 0:
+                    tb_writer.add_scalar("eval/greedy_vs_heuristic", gw / gn, it)
+                tb_writer.flush()
+            try:
+                from rl.az_dashboard import convert as _az_dash_convert
+                _az_dash_convert(log_path, out_dir / "az_analysis")
+            except Exception:
+                pass
             with open(games_dir / f"eval_iter{it:04d}.jsonl", "w") as f:
                 for record in eval_records:
                     f.write(json.dumps(record, ensure_ascii=False) + "\n")
     if pool is not None:
         pool.close()
         pool.join()
+    if tb_writer is not None:
+        tb_writer.close()
     log({"event": "done", "games": total_games,
          "decisions": total_decisions,
          "wall_s": round(time.time() - T0, 1)})

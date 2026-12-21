@@ -57,17 +57,18 @@ _SIDE_OF_PLAYER = {0: JP, 1: MING}
 _PLAYER_OF_SIDE = {JP: 0, MING: 1}
 
 # ---------------- 静态棋盘平面（预计算） ----------------
-# 19 静态: hill, star, ring6, within2, bridge_cell,
+# 19 静态: hill, star, star_zone7, within2, bridge_cell,
 #         stream_dir×6, bridge_dir×6, own_entry, enemy_entry
 # 11 动态: own_formed, own_disrupted, enemy_formed, enemy_disrupted,
 #         atk/3, df/9, activated, cavalry, fear, key_target, enemy_threat
-N_PLANES = 30
+#  3 后续决策(follow-up): combat_defender, advance_unit, advance_target
+N_PLANES = 33
 BOARD_SHAPE = (N_PLANES, _ROWS, _COLS)
-# 全局 17 + 单位表 15×5(offboard_ready, dead, fear, onboard, formed)
-N_GLOBAL = 17 + 5 * _N_UNITS
+# 全局 19 + 单位表 15×5(offboard_ready, dead, fear, onboard, formed)
+N_GLOBAL = 19 + 5 * _N_UNITS
 OBS_SHAPE = (N_PLANES * _ROWS * _COLS + N_GLOBAL,)
 
-_STAR_RING6 = set(H.neighbors(D.STAR, _ROWS, _COLS))
+_STAR_RING6 = set(H.neighbors(D.STAR, _ROWS, _COLS)) | {D.STAR}
 
 # board[29] 敌方威胁图预计算：
 # 普通未激活敌军 = 原地攻击(邻1) ∪ 移动1格后攻击(邻2) → 半径2；
@@ -119,15 +120,28 @@ def _verify_static_edge_planes():
             exp_b[d] = float(bool(D.is_bridge_edge(cell, nb)))
         assert np.array_equal(_STATIC[5:11, r, c], exp_s), cell
         assert np.array_equal(_STATIC[11:17, r, c], exp_b), cell
-    # 审计案例定点：(2,0)-(2,1) 溪流+石桥在 E(1)；(5,0)-(4,0) 溪流在 NE(3)
+    # 审计案例定点：(2,0)-(2,1) 溪流+石桥在 E(1)
     assert H.neighbor_dir((2, 0), (2, 1)) == 1
     assert _STATIC[5 + 1, 2, 0] == 1.0 and _STATIC[11 + 1, 2, 0] == 1.0
-    assert H.neighbor_dir((5, 0), (4, 0)) == 3
-    assert _STATIC[5 + 3, 5, 0] == 1.0
 
 
 _verify_static_edge_planes()
-_ENTRY_IDX = {side: [_CELL_IDX[c] for c in D.ENTRY[side]] for side in _SIDES}
+
+
+def _entry_target_indices(side: str) -> list[int]:
+    """入场可达首格索引：场内入场格标自身，场外半格（如 (5,-1)/(2,8)）标其场内邻格。"""
+    idxs: set[int] = set()
+    for c in D.ENTRY[side]:
+        if c in _CELL_IDX:
+            idxs.add(_CELL_IDX[c])
+        else:
+            for nb in H.neighbors(c, _ROWS, _COLS):
+                if nb in _CELL_IDX:
+                    idxs.add(_CELL_IDX[nb])
+    return sorted(idxs)
+
+
+_ENTRY_IDX = {side: _entry_target_indices(side) for side in _SIDES}
 
 # 2d6 和的精确分布计数（sum -> 组合数 / 36）
 _SUM2_COUNT = {s: sum(1 for a in range(1, 7) for b in range(1, 7)
@@ -147,7 +161,7 @@ def _combat_win_prob(total: int, defense: int, terrain: str) -> float:
     if need <= 1:
         return 1.0
     if terrain == "advantage":          # 2d6 取大
-        if need > 7:
+        if need > 6:
             return 0.0
         return 1.0 - ((need - 1) / 6.0) ** 2
     if terrain == "disadvantage":       # 2d6 取小
@@ -472,7 +486,19 @@ class BjgObserver:
             raid = u.spec["cavalry"] and s.weather == CLEAR
             for cell in (_THREAT_R3 if raid else _THREAT_R2)[u.cell]:
                 board[29, cell[0], cell[1]] = 1.0
-        # 全局向量
+        # 后续决策(follow-up)空间平面：让网络精确看到 combat 守方与 advance 单位/目标格
+        if s.phase == PH_COMBAT and s.combat is not None:
+            du = s.units.get(s.combat["defender"])
+            if du is not None and du.cell is not None:
+                board[30, du.cell[0], du.cell[1]] = 1.0
+        if s.phase == PH_ADVANCE:
+            if s.advance_queue:
+                au = s.units.get(s.advance_queue[0])
+                if au is not None and au.cell is not None:
+                    board[31, au.cell[0], au.cell[1]] = 1.0
+            if s.advance_cell is not None:
+                board[32, s.advance_cell[0], s.advance_cell[1]] = 1.0
+        # 全局向量（按 pov 视角旋转）
         g = self.dict["global"]
         g.fill(0.0)
         g[0] = s.turn / 8.0
@@ -484,15 +510,17 @@ class BjgObserver:
                  if s.advance_queue else 0.0)
         g[11] = len(s.advance_queue) / 3.0
         g[12] = sum(1 for u in s.units.values()
-                    if u.side == JP and u.status == OFFBOARD
+                    if u.side == pov and u.status == OFFBOARD
                     and u.spec["entry"] <= s.turn) / 6.0
         g[13] = sum(1 for u in s.units.values()
-                    if u.side == MING and u.status == OFFBOARD
+                    if u.side == enemy and u.status == OFFBOARD
                     and u.spec["entry"] <= s.turn) / 6.0
-        g[14] = sum(1 for c in D.ENTRY[JP] if gm.unit_at(c) is None) / len(D.ENTRY[JP])
-        g[15] = sum(1 for c in D.ENTRY[MING] if gm.unit_at(c) is None) / len(D.ENTRY[MING])
+        g[14] = sum(1 for c in D.ENTRY[pov] if gm.unit_at(c) is None) / len(D.ENTRY[pov])
+        g[15] = sum(1 for c in D.ENTRY[enemy] if gm.unit_at(c) is None) / len(D.ENTRY[enemy])
         g[16] = s.bombard_shots / 3.0
-        off = 17
+        g[17] = 1.0 if pov in s.passed else 0.0
+        g[18] = 1.0 if enemy in s.passed else 0.0
+        off = 19
         for uid in _UNIT_IDS:
             u = s.units[uid]
             g[off + 0] = 1.0 if (u.status == OFFBOARD

@@ -1,15 +1,37 @@
 #!/bin/zsh
-# 训练入口：caffeinate 防系统睡眠，日志落 <runs目录>/train.log
-# 用法: ./run_train.sh [小时数] [runs目录名] [额外参数...]
-#   ./run_train.sh 2 runs/run6 --hidden 512   # 加宽实验，独立目录从零训
-#   ./run_train.sh 8                          # 默认 runs/，有 ckpt_latest 则续训
+# 碧蹄馆 · AlphaZero 训练入口（OpenSpiel MCTS + PyTorch Hex-ResNet）
+# 用法:
+#   ./run_train.sh                          # 默认写入 runs_az/main，有 checkpoint.pt 自动续训
+#   ./run_train.sh runs_az/exp1 --iters 500 # 指定目录和额外参数
+set -e
 cd "$(dirname "$0")"
-HOURS="${1:-8}"
-RUNDIR="${2:-runs}"
-if [ $# -ge 2 ]; then shift 2; else shift $#; fi
+
+RUNDIR="${1:-runs_az/v2}"
+if [ $# -ge 1 ]; then shift 1; fi
 mkdir -p "$RUNDIR"
-ARGS=(--hours "$HOURS" --workers 4 --games-per-iter 16 --eval-every 10 --runs-dir "$RUNDIR" "$@")
-if [ -f "$RUNDIR/ckpt_latest.pt" ]; then ARGS+=(--resume "$RUNDIR/ckpt_latest.pt"); fi
-echo "[train] start $(date) hours=$HOURS args=${ARGS[*]}" >> "$RUNDIR/train.log"
-PYTHONPATH= caffeinate -i .venv/bin/python -u rl/ppo.py "${ARGS[@]}" >> "$RUNDIR/train.log" 2>&1
-echo "[train] end $(date)" >> "$RUNDIR/train.log"
+
+ARGS=(
+  --iters 1000
+  --games-per-iter 8
+  --sims 128
+  --eval-sims 128
+  --steps-per-iter 32
+  --batch 128
+  --lr 5e-4
+  --opp-prob 0.35
+  --buffer 60000
+  --eval-every 20
+  --eval-games 20
+  --checkpoint-every 10
+  --workers 8
+  --out "$RUNDIR"
+  "$@"
+)
+
+if [ -f "$RUNDIR/checkpoint.pt" ]; then
+  ARGS+=(--resume "$RUNDIR/checkpoint.pt")
+fi
+
+echo "[az_train] start $(date) dir=$RUNDIR args=${ARGS[*]}" >> "$RUNDIR/train.log"
+PYTHONPATH= caffeinate -is .venv/bin/python -u rl/az_train.py "${ARGS[@]}" >> "$RUNDIR/train.log" 2>&1
+echo "[az_train] end $(date)" >> "$RUNDIR/train.log"

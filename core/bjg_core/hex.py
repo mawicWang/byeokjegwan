@@ -1,7 +1,7 @@
-"""pointy-top 六角格 even-r offset 几何。
+"""pointy-top 六角格 odd-r offset 几何（6行×8列=48完整格）。
 
-坐标 (row, col)：row 0 起自上而下，col 0 起自左而右；偶数行右移半格
-（与印刷棋盘像素实测一致：行0首列心 x=233，行1首列心 x=91）。
+坐标 (row, col)：row 0 起自上而下，col 0 起自左而右；奇数行（人类计数第2/4/6偶数行）
+右移半格（与印刷棋盘 48 个完整六角格像素实测一致：row0 首列心 x=233，row1 首列心 x=375）。
 所有规则层逻辑只使用本模块的邻接/距离函数，不直接碰像素。
 """
 from __future__ import annotations
@@ -9,11 +9,9 @@ from __future__ import annotations
 import math
 
 # 邻居偏移：(dr, dc)，顺序 W,E,NW,NE,SW,SE
-# 偶数行右移半格（row0 首列心 x=233 > row1 的 91）。
-# 2026-12-19 复核：本表与 UI _hex_neighbors、像素格心几何三方一致，正确。
-# （当日曾误判"写反"并改表，致官方示例/侧翼测试失败，已撤销。）
-_EVEN = [(0, -1), (0, 1), (-1, 0), (-1, 1), (1, 0), (1, 1)]
-_ODD = [(0, -1), (0, 1), (-1, -1), (-1, 0), (1, -1), (1, 0)]
+# odd-r：奇数行(row 1,3,5)右移半格，偶数行(row 0,2,4)偏左半格。
+_EVEN = [(0, -1), (0, 1), (-1, -1), (-1, 0), (1, -1), (1, 0)]
+_ODD = [(0, -1), (0, 1), (-1, 0), (-1, 1), (1, 0), (1, 1)]
 
 
 def _offsets(r: int) -> list[tuple[int, int]]:
@@ -43,14 +41,16 @@ _NB_DIR_CACHE: dict[tuple[int, int], dict] = {}
 
 
 def neighbors_cached(cell, rows: int, cols: int) -> list[tuple[int, int]]:
-    """neighbors() 的查表版；返回列表只读使用，勿修改。"""
+    """neighbors() 的查表版；返回列表只读使用，勿修改。支持场外虚拟格（如入场半格）。"""
     key = (rows, cols)
     tbl = _NB_CACHE.get(key)
     if tbl is None:
         tbl = {c: neighbors(c, rows, cols)
                for c in ((r, x) for r in range(rows) for x in range(cols))}
         _NB_CACHE[key] = tbl
-    return tbl[tuple(cell)]
+    tc = tuple(cell)
+    res = tbl.get(tc)
+    return res if res is not None else neighbors(tc, rows, cols)
 
 
 def neighbors_with_dirs(cell, rows: int, cols: int) -> list[tuple]:
@@ -83,7 +83,7 @@ def neighbor_dir(cell: tuple[int, int], target: tuple[int, int]) -> int | None:
 
 def to_axial(cell: tuple[int, int]) -> tuple[int, int]:
     r, c = cell
-    q = c - (r + (r & 1)) // 2
+    q = c - (r - (r & 1)) // 2
     return q, r
 
 

@@ -22,9 +22,9 @@ var pixel_fn_ok := false
 var hex_size := 164.0
 var row0_y := 184.0
 var col0_x_even := 233.0
-var col0_x_odd := 91.0
+var col0_x_odd := 375.0
 var rows := 6
-var cols := 9
+var cols := 8
 
 var map_tex: Texture2D
 var cjk_font: FontFile
@@ -55,11 +55,19 @@ var mouse_trail: Array = []    # 拿起棋子后鼠标划过的格子轨迹（�
 var last_combat := {}          # 最近一次战斗事件（combat 相位提示用）
 var flash_text := ""           # 无效点击等瞬时反馈（显示在提示条）
 var flash_until := 0.0
+var replay_banner := ""        # 回放客户端推送的顶部剧透/阵营横幅
 var quit_fallback_at := -1.0   # 自动化测试：quit 后若引擎未退出的兜底时刻
 var prompt_label: Label        # 棋盘底部"现在该干什么"提示条
 var status_text := "启动中…"
 var log_lines: Array[String] = []
 var show_help := false
+var ov_grid := false
+var ov_hills := false
+var ov_streams := false
+var ov_bridges := false
+var ov_star := false
+var ov_entry := false
+var ov_checks := {}            # key -> CheckBox
 
 # 布局：棋盘整体缩进左侧，保证最右列进场格(2,8)完整可见可点
 const PANEL_X := 1310.0
@@ -125,6 +133,7 @@ func _load_textures() -> void:
 		}
 	marker_tex["morale"] = load(COUNTER_DIR + "morale_marker_front.png")
 	marker_tex["turn"] = load(COUNTER_DIR + "turn_marker_front.png")
+	marker_tex["turn_rain"] = load(COUNTER_DIR + "turn_marker_back.png")
 
 
 func _build_ui() -> void:
@@ -167,6 +176,45 @@ func _build_ui() -> void:
 	btn_load.text = "读取"
 	btn_load.pressed.connect(_on_load)
 	hb.add_child(btn_load)
+
+	# 地形叠层核对工具栏（配合手动调整 terrain.json）
+	var ov_hdr := HBoxContainer.new()
+	vb.add_child(ov_hdr)
+	var ov_lbl := Label.new()
+	ov_lbl.text = "地形叠层"
+	ov_lbl.add_theme_font_size_override("font_size", 14)
+	ov_hdr.add_child(ov_lbl)
+	var btn_ov_all := Button.new()
+	btn_ov_all.text = "全开/关"
+	btn_ov_all.add_theme_font_size_override("font_size", 12)
+	btn_ov_all.pressed.connect(_on_toggle_all_overlays)
+	ov_hdr.add_child(btn_ov_all)
+	var btn_reload := Button.new()
+	btn_reload.text = "重载地形"
+	btn_reload.add_theme_font_size_override("font_size", 12)
+	btn_reload.pressed.connect(func(): _send({"cmd": "reload_terrain"}))
+	ov_hdr.add_child(btn_reload)
+
+	var ov_grid_box := GridContainer.new()
+	ov_grid_box.columns = 3
+	ov_grid_box.add_theme_constant_override("h_separation", 4)
+	ov_grid_box.add_theme_constant_override("v_separation", 2)
+	vb.add_child(ov_grid_box)
+	for item in [
+		["grid", "网格坐标"],
+		["hills", "山丘"],
+		["streams", "溪流"],
+		["bridges", "石桥"],
+		["star", "胜利区"],
+		["entry", "入场点"],
+	]:
+		var cb := CheckBox.new()
+		cb.text = item[1]
+		cb.add_theme_font_size_override("font_size", 13)
+		var k: String = item[0]
+		cb.toggled.connect(func(on: bool): _set_overlay_flag(k, on))
+		ov_grid_box.add_child(cb)
+		ov_checks[k] = cb
 
 	action_box = VBoxContainer.new()
 	action_box.add_theme_constant_override("separation", 4)
@@ -332,6 +380,21 @@ func _on_message(msg) -> void:
 		rows = static_data["rows"]
 		cols = static_data["cols"]
 		pixel_fn_ok = true
+		if msg.has("warnings"):
+			var ws: Array = msg["warnings"]
+			if ws.is_empty():
+				_push_log("已重载 terrain.json（校验无误）")
+				_flash("已重载 terrain.json")
+			else:
+				for w in ws:
+					_push_log("地形警告: " + str(w))
+				_flash("terrain.json 有 %d 条警告，详见日志" % ws.size())
+	if msg.has("banner"):
+		var btxt := str(msg["banner"])
+		if btxt != replay_banner:
+			replay_banner = btxt
+			if btxt != "":
+				_push_log(btxt)
 	if msg.has("obs"):
 		obs = msg["obs"]
 		selected_unit = ""
@@ -418,6 +481,10 @@ func _update_prompt() -> void:
 	if flash_text != "":
 		prompt_label.text = "⚠ " + flash_text
 		prompt_label.add_theme_color_override("font_color", Color(1.0, 0.6, 0.4))
+		return
+	if replay_banner != "":
+		prompt_label.text = replay_banner
+		prompt_label.add_theme_color_override("font_color", Color(0.55, 0.95, 1.0))
 		return
 	prompt_label.add_theme_color_override("font_color", Color(1.0, 0.95, 0.75))
 	if obs.is_empty():
@@ -931,6 +998,14 @@ func _screen_to_cell(pos: Vector2) -> Array:
 			if d < best_d:
 				best_d = d
 				best = [r, c]
+	# 兼容场外半格入场点（如 [5,-1] / [2,8]），让玩家可直接点击选定
+	var entry_map: Dictionary = static_data.get("terrain", {}).get("entry", {})
+	for side_cells in entry_map.values():
+		for ec in side_cells:
+			var d2 := _board_to_screen(_cell_center(ec)).distance_to(pos)
+			if d2 < best_d:
+				best_d = d2
+				best = [int(ec[0]), int(ec[1])]
 	if best_d <= hex_size * board_scale * 0.95:
 		return best
 	return []
@@ -966,29 +1041,34 @@ func _sync_sprites() -> void:
 			node.z_index = int(u["cell"][0])
 			# 已行动=压暗但保持不透明（半透明会看不清棋子）
 			node.modulate = Color(0.62, 0.62, 0.62, 1.0) if u["activated"] else Color(1, 1, 1, 1)
-	# 战意标记
+	# 战意标记 & 回合标记（统一放在综合记录条下方；同格时左右错开避免遮挡）
 	if morale_sprite == null:
 		morale_sprite = Sprite2D.new()
 		add_child(morale_sprite)
-	var track: Array = static_data.get("terrain", {}).get("record_track_x", [])
-	var ty: float = static_data.get("terrain", {}).get("record_track_y", 1560)
-	if track.size() == 8:
-		var mi: int = clampi(obs.get("morale", 5) - 1, 0, 7)
-		morale_sprite.texture = marker_tex["morale"]
-		morale_sprite.position = _board_to_screen(Vector2(track[mi], ty))
-		var ms: float = (150.0 * board_scale) / marker_tex["morale"].get_width()
-		morale_sprite.scale = Vector2(ms, ms)
-	# 回合标记
 	if turn_sprite == null:
 		turn_sprite = Sprite2D.new()
 		add_child(turn_sprite)
+	var track: Array = static_data.get("terrain", {}).get("record_track_x", [])
+	var ty: float = static_data.get("terrain", {}).get("record_track_y", 1585)
 	if track.size() == 8:
+		var mi: int = clampi(obs.get("morale", 5) - 1, 0, 7)
 		var ti: int = clampi(obs.get("turn", 1) - 1, 0, 7)
-		turn_sprite.texture = marker_tex["turn"]
-		turn_sprite.position = _board_to_screen(Vector2(track[ti], ty - 90))
-		var ts: float = (150.0 * board_scale) / marker_tex["turn"].get_width()
+		var same_slot := mi == ti
+		var dx := 56.0 if same_slot else 0.0
+		morale_sprite.texture = marker_tex["morale"]
+		morale_sprite.position = _board_to_screen(Vector2(track[mi] + dx, ty))
+		var ms: float = (135.0 * board_scale) / marker_tex["morale"].get_width()
+		morale_sprite.scale = Vector2(ms, ms)
+		morale_sprite.z_index = 8
+
+		var is_rain: bool = obs.get("weather") == "rain"
+		var ttex: Texture2D = marker_tex["turn_rain"] if (is_rain and marker_tex.get("turn_rain") != null) else marker_tex["turn"]
+		turn_sprite.texture = ttex
+		turn_sprite.position = _board_to_screen(Vector2(track[ti] - dx, ty))
+		var ts: float = (135.0 * board_scale) / ttex.get_width()
 		turn_sprite.scale = Vector2(ts, ts)
-		turn_sprite.modulate = Color(0.6, 0.8, 1.0) if obs.get("weather") == "rain" else Color(1, 1, 1)
+		turn_sprite.z_index = 8
+		turn_sprite.modulate = Color(1, 1, 1)
 
 
 func _sync_reserve() -> void:
@@ -1123,42 +1203,64 @@ func _draw_overlay() -> void:
 					Color(0, 0, 0, 0.7 if not dim else 0.35))
 				ov.draw_string(cjk_font, hpos, htxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12,
 					Color(0.5, 1.0, 0.6, 1.0 if not dim else 0.4))
-	# 悬停格 + 路径预览（起点→…→落点，标步数）
-	if not hover_cell.is_empty():
-		_ov_hex_outline(ov, hover_cell, Color(1, 1, 1, 0.55), 1.5)
-		var hk := _ck(hover_cell)
-		if selected_unit != "" and path_best.has(hk):
-			var pa: Dictionary = path_best[hk]
-			var pth: Array = pa["path"]
+	# 悬停格 + 火焰纹章式实时路径预览（亮青粗线 + 步数点 + 红攻击箭头）
+	if selected_unit != "" and obs.get("units", {}).has(selected_unit):
+		var u0: Dictionary = obs["units"][selected_unit]
+		var start_cell: Array = []
+		if u0["status"] == "offboard":
+			if not entry_anchor.is_empty():
+				start_cell = entry_anchor
+		elif u0["cell"] != null:
+			start_cell = u0["cell"]
+		# 1. 画当前模拟移动路径 mouse_trail（从起点出发，实时跟随鼠标追加/回退/最短路重算）
+		if not start_cell.is_empty() and mouse_trail.size() > 0:
 			var pts := PackedVector2Array()
-			var u0: Dictionary = obs["units"][selected_unit]
-			if u0["status"] == "offboard":
-				# 候场进场：从进场线首格（隐式起点，0步）画起
-				var hd := _entry_head_for(pth)
-				if not hd.is_empty():
-					pts.append(_board_to_screen(_cell_center(hd)))
-			elif u0["cell"] != null:
-				pts.append(_board_to_screen(_cell_center(u0["cell"])))
-			for pc in pth:
+			pts.append(_board_to_screen(_cell_center(start_cell)))
+			for pc in mouse_trail:
 				pts.append(_board_to_screen(_cell_center(pc)))
 			if pts.size() >= 2:
-				var pcol := Color(0.4, 0.9, 1.0, 0.95) if pa["kind"] == "move" \
-					else Color(1.0, 0.5, 0.35, 0.95)
-				ov.draw_polyline(pts, pcol, 3.0)
-				for i in range(pts.size() - 1):
-					ov.draw_circle(pts[i], 4.0, pcol)
-				var last := pts[pts.size() - 1]
-				ov.draw_circle(last, 5.0, pcol)
-				var stxt := "%d步" % pth.size()
-				if pa["kind"] == "move_attack":
-					stxt += "·攻击"
-				elif pa["kind"] == "attack":
-					stxt = "攻击"
-				var sw := cjk_font.get_string_size(stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
-				var spos := last + Vector2(-sw / 2.0, -hex_size * 0.55 * board_scale)
-				ov.draw_rect(Rect2(spos + Vector2(-4, -13), Vector2(sw + 8, 18)),
-					Color(0, 0, 0, 0.78))
-				ov.draw_string(cjk_font, spos, stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, pcol)
+				ov.draw_polyline(pts, Color(0.2, 0.95, 1.0, 0.96), 4.5, true)
+				for i in range(pts.size()):
+					var pcol2 := Color(1.0, 0.9, 0.2) if i == 0 else Color(0.2, 0.95, 1.0)
+					ov.draw_circle(pts[i], 6.0 if i == pts.size() - 1 else 4.5, pcol2)
+					if i > 0:
+						ov.draw_string(cjk_font, pts[i] + Vector2(7, -7), str(i),
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(1.0, 1.0, 0.7))
+		# 2. 若悬停在敌军格上，画亮红攻击箭头（优先沿当前 mouse_trail 攻击，无轨迹则原地/最短路攻击）
+		if not hover_cell.is_empty():
+			_ov_hex_outline(ov, hover_cell, Color(1, 1, 1, 0.55), 1.5)
+			var h_occ := _unit_at(hover_cell)
+			if h_occ != "" and obs["units"][h_occ]["side"] != u0["side"]:
+				var chosen_atk := _resolve_attack_preview(h_occ, legal)
+				if not chosen_atk.is_empty():
+					var pth_a: Array = chosen_atk.get("path", [])
+					var from_c: Array = pth_a[-1] if not pth_a.is_empty() else start_cell
+					if not from_c.is_empty():
+						# 若自动选了最短路且与 mouse_trail 不同，也画出该移动段
+						if not pth_a.is_empty() and not start_cell.is_empty() \
+								and (mouse_trail.is_empty() or _ck(mouse_trail[-1]) != _ck(from_c)):
+							var apts := PackedVector2Array([_board_to_screen(_cell_center(start_cell))])
+							for pc2 in pth_a:
+								apts.append(_board_to_screen(_cell_center(pc2)))
+							ov.draw_polyline(apts, Color(1.0, 0.55, 0.3, 0.9), 3.5, true)
+						var p_from := _board_to_screen(_cell_center(from_c))
+						var p_to := _board_to_screen(_cell_center(hover_cell))
+						var dvec := (p_to - p_from).normalized()
+						var tip := p_to - dvec * 12.0
+						var perp := dvec.orthogonal() * 8.0
+						ov.draw_line(p_from, tip, Color(1.0, 0.25, 0.2, 0.98), 5.0, true)
+						ov.draw_colored_polygon(PackedVector2Array([
+							p_to, tip - dvec * 5.0 + perp, tip - dvec * 5.0 - perp]),
+							Color(1.0, 0.25, 0.2, 0.98))
+						var mid := (p_from + p_to) * 0.5
+						var stxt := "原地攻击" if chosen_atk["kind"] == "attack" else "%d步攻击" % pth_a.size()
+						var sw := cjk_font.get_string_size(stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+						ov.draw_rect(Rect2(mid + Vector2(-sw / 2.0 - 4, -14), Vector2(sw + 8, 19)),
+							Color(0, 0, 0, 0.82))
+						ov.draw_string(cjk_font, mid + Vector2(-sw / 2.0, 0), stxt,
+							HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1.0, 0.45, 0.35))
+	elif not hover_cell.is_empty():
+		_ov_hex_outline(ov, hover_cell, Color(1, 1, 1, 0.55), 1.5)
 	# 鼠标轨迹在后台记录（mouse_trail），不画白线；悬停预览线即所见路线
 	# ---- 可动提示 + 名称标签（不再画绿/橙状态圈，正反面靠边框色+标签区分）----
 	var actable := {}
@@ -1181,14 +1283,28 @@ func _draw_overlay() -> void:
 			# 当前可拿起的棋子：淡白描边提示"点我"
 			_ov_hex_outline(ov, u["cell"], Color(1, 1, 1, 0.4), 2.0)
 		var disrupted: bool = u["face"] != "formed"
-		var txt := "%s·%s" % [_uname(uid), "散乱" if disrupted else "列阵"]
+		var feared: bool = _is_feared(uid)
+		var txt := "%s·%s%s" % [_uname(uid), "散乱" if disrupted else "列阵", "·畏战" if feared else ""]
 		var fs := 13
 		var tw := cjk_font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 		var tp := c + Vector2(-tw / 2.0, hex_size * 0.78 * board_scale)
 		ov.draw_rect(Rect2(tp + Vector2(-3, -fs + 1), Vector2(tw + 6, fs + 5)),
 			Color(0, 0, 0, 0.72))
 		ov.draw_string(cjk_font, tp, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs,
-			Color(1, 0.85, 0.4) if disrupted else Color(0.8, 1, 0.85))
+			Color(1.0, 0.35, 0.3) if feared else (Color(1, 0.85, 0.4) if disrupted else Color(0.8, 1, 0.85)))
+	# 棋子之上：若开启网格坐标叠层，在每格上方绘制 (r,c) 标签（不被棋子遮挡）
+	if ov_grid:
+		for r in range(rows):
+			for c in range(cols):
+				var ctr := _board_to_screen(_cell_center([r, c]))
+				var lbl := "%d,%d" % [r, c]
+				var fs_c := 12
+				var tw_c := cjk_font.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fs_c).x
+				var pos_c := ctr + Vector2(-tw_c / 2.0, -hex_size * 0.56 * board_scale)
+				ov.draw_rect(Rect2(pos_c + Vector2(-3, -fs_c + 1), Vector2(tw_c + 6, fs_c + 4)),
+					Color(0, 0, 0, 0.72))
+				ov.draw_string(cjk_font, pos_c, lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, fs_c,
+					Color(0.95, 0.98, 1.0, 0.95))
 	# ---- 候场区：阵营抬头 + 每枚棋子的数值/进场回合 ----
 	if static_data.has("units"):
 		var turn2: int = obs.get("turn", 1)
@@ -1369,22 +1485,28 @@ func _auto_anchor() -> void:
 
 
 func _trail_push(c: Array) -> void:
-	# 记录拿起棋子后鼠标划过的格子：只收与轨迹末端相邻的格（鼠标甩过非相邻格直接忽略，
-	# 避免记出瞬移假轨迹）；回退到 earlier 格=截断（消手抖）；最多2步（规则移动上限）
+	# 火焰纹章式增量游标路径：
+	# 1) 回到起点 -> 清空轨迹（可原地攻击或重新画线）
+	# 2) 回到轨迹已有格 -> 回退裁切并合并
+	# 3) 与末端相邻且未超 2 步 -> 直接追加
+	# 4) 超步数或跨格跳跃，但目标格在合法移动可达范围内 -> 自动用最短合法路径替换并合并
 	if c.is_empty() or selected_unit == "" or not obs.get("units", {}).has(selected_unit):
 		return
 	var u: Dictionary = obs["units"][selected_unit]
 	var off: bool = u["status"] == "offboard"
-	# 敌方棋子格是攻击目标（点它才结算），不是途经/落点：
-	# 鼠标悬停敌人时不记入轨迹，否则末端=敌人格导致点击结算误判
 	var occ := _unit_at(c)
+	# 敌军格不污染移动轨迹（悬停敌军时直接沿当前 mouse_trail 预览攻击箭头）
 	if occ != "" and obs["units"][occ]["side"] != u["side"]:
 		return
-	if off and _is_entry_head(c):
-		return    # 进场线首格=起点(0步)，点击锁定/解锁，不算轨迹
-	if not off and u["cell"] != null and _ck(c) == _ck(u["cell"]):
-		return
 	var k := _ck(c)
+	# 回到起点：清空轨迹
+	if off and _is_entry_head(c):
+		mouse_trail = []
+		return
+	if not off and u["cell"] != null and k == _ck(u["cell"]):
+		mouse_trail = []
+		return
+	# 回退裁切：回到已有轨迹任意格（含尾格），截断其后路径
 	for i in range(mouse_trail.size()):
 		if _ck(mouse_trail[i]) == k:
 			mouse_trail = mouse_trail.slice(0, i + 1)
@@ -1394,7 +1516,7 @@ func _trail_push(c: Array) -> void:
 		prev = mouse_trail[-1]
 	elif off:
 		if entry_anchor.is_empty():
-			return    # 未选定入场点：先点绿格，轨迹从锁定后才开始记
+			return
 		prev = entry_anchor
 	else:
 		prev = u["cell"] if u["cell"] != null else []
@@ -1405,11 +1527,59 @@ func _trail_push(c: Array) -> void:
 		if _ck(nb) == k:
 			adj = true
 			break
-	if not adj:
+	if adj and mouse_trail.size() < 2:
+		mouse_trail.append(c.duplicate())
 		return
-	if mouse_trail.size() >= 2:
-		return
-	mouse_trail.append(c.duplicate())
+	# 超步数或跨格跳跃：查当前合法移动动作，若目标格可达则取最短合法路径替换
+	var legal: Array = obs.get("legal", [])
+	var best_p: Array = []
+	for a in _sel_move_actions(legal):
+		if a["kind"] == "move" and not a["path"].is_empty() and _ck(a["path"][-1]) == k:
+			if best_p.is_empty() or a["path"].size() < best_p.size():
+				best_p = a["path"]
+	if not best_p.is_empty():
+		mouse_trail = []
+		for pc in best_p:
+			mouse_trail.append(pc.duplicate())
+
+
+func _resolve_attack_preview(target_uid: String, legal: Array) -> Dictionary:
+	# 按火焰纹章式逻辑决定点击敌军 target_uid 时的动作：
+	# - 若当前有 mouse_trail 且存在匹配轨迹的 move_attack，则优先沿轨迹移动并攻击（支持「走1步再打身边敌军」！）
+	# - 若无轨迹（或轨迹无法攻击该目标），则优先原地 attack，其次最短 move_attack
+	var ma := []
+	var stationary := {}
+	for a in legal:
+		if a.get("unit") != selected_unit or a.get("target") != target_uid:
+			continue
+		if a["kind"] == "attack":
+			stationary = a
+	for a in _sel_move_actions(legal):
+		if a["kind"] == "move_attack" and a.get("target") == target_uid:
+			ma.append(a)
+	if mouse_trail.size() > 0 and not ma.is_empty():
+		var sel := {}
+		for a in ma:
+			if _ck(a["path"][-1]) != _ck(mouse_trail[-1]):
+				continue
+			if sel.is_empty():
+				sel = a
+			if a["path"].size() == mouse_trail.size():
+				var all_eq := true
+				for ti in range(mouse_trail.size()):
+					if _ck(a["path"][ti]) != _ck(mouse_trail[ti]):
+						all_eq = false
+						break
+				if all_eq:
+					return a
+		if not sel.is_empty():
+			return sel
+	if not stationary.is_empty():
+		return stationary
+	if not ma.is_empty():
+		ma.sort_custom(func(x, y): return x["path"].size() < y["path"].size())
+		return ma[0]
+	return {}
 
 
 func _trail_reset() -> void:
@@ -1555,59 +1725,35 @@ func _input(event: InputEvent) -> void:
 		return
 	elif phase == "act":
 		var clicked_unit := _unit_at(cell)
-		# 候场进场：点进场线首格=锁定从这条线进场（再点一次解锁）
+		# 候场进场：点进场线首格=锁定；若已锁定且该首格本身允许停留（场内首格如 (2,0)），再点一次直接落子停留
 		if selected_unit != "" and obs["units"][selected_unit]["status"] == "offboard" \
 				and _is_entry_head(cell):
 			if not entry_anchor.is_empty() and _ck(entry_anchor) == ck:
+				for a in _sel_move_actions(legal):
+					if a["kind"] == "move" and a["path"].size() == 1 and _ck(a["path"][0]) == ck:
+						_send({"cmd": "act", "action": a})
+						return
 				entry_anchor = []
 				_flash("已解锁：两条进场线都可选")
 			else:
 				entry_anchor = cell.duplicate()
-				_flash("已选定入场点 %s：从这格出发走1-2格（这格不计步），点蓝格入场、红敌人进场攻击" % _cell_name(cell))
+				var in_board := int(cell[0]) >= 0 and int(cell[0]) < rows and int(cell[1]) >= 0 and int(cell[1]) < cols
+				var extra := "，或再点本格直接停留" if in_board else ""
+				_flash("已选定入场点 %s：从这格出发走1-2格（这格不计步）%s" % [_cell_name(cell), extra])
 			_trail_reset()
 			_refresh()
 			return
-		# 已拿起：点击红敌人=攻击（就地攻击优先；否则沿鼠标划过的轨迹走过去打）
+		# 已拿起：点击红敌人=攻击（与悬停预览完全一致：有合法移动攻击轨迹则沿轨迹走过去打，否则原地攻击/最短路攻击）
 		if selected_unit != "" and clicked_unit != "" \
 				and obs["units"][clicked_unit]["side"] != obs.get("side_to_move"):
-			for a in legal:
-				if a.get("unit") == selected_unit and a["kind"] == "attack" \
-						and a["target"] == clicked_unit:
-					_send({"cmd": "act", "action": a})
-					return
-			var ma := []
-			for a in _sel_move_actions(legal):
-				if a["kind"] == "move_attack" and a["target"] == clicked_unit:
-					ma.append(a)
-			if not ma.is_empty():
-				var sel := {}
-				if mouse_trail.size() > 0:
-					# 整条轨迹完全一致优先（途经格地形按实际路线结算），其次末端一致
-					for a in ma:
-						if _ck(a["path"][-1]) != _ck(mouse_trail[-1]):
-							continue
-						if sel.is_empty():
-							sel = a
-						if a["path"].size() == mouse_trail.size():
-							var all_eq := true
-							for ti in range(mouse_trail.size()):
-								if _ck(a["path"][ti]) != _ck(mouse_trail[ti]):
-									all_eq = false
-									break
-							if all_eq:
-								sel = a
-								break
-				if sel.is_empty() and mouse_trail.size() > 1:
-					_flash("轨迹末端 %s 不是能打到 %s 的落点：重新划过路线再点敌人，或用右侧按钮选路线" % [
-						_cell_name(mouse_trail[-1]), _uname(clicked_unit)])
-					return
-				if sel.is_empty():
-					# 未划轨迹：默认最短路线（1步优先），多条路线仍可用按钮指定
-					ma.sort_custom(func(x, y): return x["path"].size() < y["path"].size())
-					sel = ma[0]
-				_send({"cmd": "act", "action": sel})
+			var chosen_atk := _resolve_attack_preview(clicked_unit, legal)
+			if not chosen_atk.is_empty():
+				_send({"cmd": "act", "action": chosen_atk})
 				return
-			if obs["units"][selected_unit]["status"] == "offboard" and entry_anchor.is_empty():
+			if _is_feared(selected_unit):
+				_flash("%s 当前处于【畏战】状态（日军战意=%d 等于动摇值），本回合只能点右侧「待命」" % [
+					_uname(selected_unit), int(obs.get("morale", 0))])
+			elif obs["units"][selected_unit]["status"] == "offboard" and entry_anchor.is_empty():
 				_flash("先点绿格选定入场点，再从那里走过去攻击")
 			else:
 				_flash("该敌人不在 %s 的攻击范围内（含移动并攻击）" % _uname(selected_unit))
@@ -1722,21 +1868,23 @@ func _sel_move_actions(legal: Array) -> Array:
 
 
 func _hex_neighbors(cell: Array) -> Array:
-	# even-r 偏移六角邻格（与 _cell_center 几何一致：偶数行右偏半格）
+	# odd-r 偏移六角邻格（与 _cell_center 几何一致：奇数行 row 1/3/5 右偏半格）
 	var r: int = int(cell[0])
 	var c: int = int(cell[1])
 	if r % 2 == 0:
-		return [[r - 1, c], [r - 1, c + 1], [r, c - 1], [r, c + 1], [r + 1, c], [r + 1, c + 1]]
-	return [[r - 1, c - 1], [r - 1, c], [r, c - 1], [r, c + 1], [r + 1, c - 1], [r + 1, c]]
+		return [[r - 1, c - 1], [r - 1, c], [r, c - 1], [r, c + 1], [r + 1, c - 1], [r + 1, c]]
+	return [[r - 1, c], [r - 1, c + 1], [r, c - 1], [r, c + 1], [r + 1, c], [r + 1, c + 1]]
 
 
 func _anchor_ok(path: Array) -> bool:
-	# 锁定进场线后：路径第一步必须从该首格相邻格出发，且首格不被敌军占用
+	# 锁定进场线后：路径第一步须落在首格本身（场内首格允许停留）或其相邻格，且首格不被敌军占用
 	if entry_anchor.is_empty():
 		return true
 	var occ := _unit_at(entry_anchor)
 	if occ != "" and obs["units"][occ]["side"] != obs.get("side_to_move"):
 		return false
+	if _ck(path[0]) == _ck(entry_anchor):
+		return true
 	for nb in _hex_neighbors(entry_anchor):
 		if _ck(nb) == _ck(path[0]):
 			return true
@@ -1755,6 +1903,8 @@ func _entry_head_for(path: Array) -> Array:
 		var occ := _unit_at(c)
 		if occ != "" and obs["units"][occ]["side"] != side:
 			continue
+		if _ck(c) == _ck(path[0]):
+			return c
 		for nb in _hex_neighbors(c):
 			if _ck(nb) == _ck(path[0]):
 				return c
@@ -1775,6 +1925,163 @@ func _unit_at(cell: Array) -> String:
 func _draw() -> void:
 	if map_tex:
 		draw_texture_rect(map_tex, Rect2(board_origin, Vector2(2520, 1648) * board_scale), false)
+	if pixel_fn_ok and static_data.has("terrain"):
+		_draw_terrain_layers()
+
+
+func _set_overlay_flag(key: String, on: bool) -> void:
+	match key:
+		"grid": ov_grid = on
+		"hills": ov_hills = on
+		"streams": ov_streams = on
+		"bridges": ov_bridges = on
+		"star": ov_star = on
+		"entry": ov_entry = on
+	queue_redraw()
+	if overlay_node:
+		overlay_node.queue_redraw()
+
+
+func _on_toggle_all_overlays() -> void:
+	var any_off := not (ov_grid and ov_hills and ov_streams and ov_bridges and ov_star and ov_entry)
+	for k in ov_checks.keys():
+		(ov_checks[k] as CheckBox).button_pressed = any_off
+
+
+func _hex_dist(a: Array, b: Array) -> int:
+	var ar := int(a[0])
+	var ac := int(a[1])
+	var br := int(b[0])
+	var bc := int(b[1])
+	var aq: int = ac - int((ar - (ar & 1)) / 2)
+	var bq: int = bc - int((br - (br & 1)) / 2)
+	var dq: int = aq - bq
+	var dr: int = ar - br
+	return int((abs(dq) + abs(dr) + abs(dq + dr)) / 2)
+
+
+func _shared_hex_edge(a: Array, b: Array) -> PackedVector2Array:
+	# 返回两相邻六角格的共享边两端点（屏幕坐标）；不相邻返回空数组
+	if _hex_dist(a, b) != 1:
+		return PackedVector2Array()
+	var pts_a := _hex_points(a)
+	var cb := _board_to_screen(_cell_center(b))
+	var thresh := hex_size * board_scale * 1.15
+	var shared := PackedVector2Array()
+	for p in pts_a:
+		if p.distance_to(cb) <= thresh:
+			shared.append(p)
+	return shared
+
+
+func _draw_badge(pos: Vector2, text: String, col: Color, fs: int = 12) -> void:
+	if cjk_font == null:
+		return
+	var tw := cjk_font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var p := pos + Vector2(-tw / 2.0, fs * 0.35)
+	draw_rect(Rect2(p + Vector2(-4, -fs + 1), Vector2(tw + 8, fs + 4)), Color(0, 0, 0, 0.72))
+	draw_string(cjk_font, p, text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
+
+
+func _draw_terrain_layers() -> void:
+	var ter: Dictionary = static_data.get("terrain", {})
+	# 1. 山丘叠层
+	if ov_hills and ter.has("hills"):
+		var hills: Dictionary = ter["hills"]
+		for gname in hills.keys():
+			for cell in hills[gname]:
+				var pts := _hex_points(cell)
+				draw_colored_polygon(pts, Color(0.62, 0.38, 0.12, 0.38))
+				var out := pts.duplicate()
+				out.append(pts[0])
+				draw_polyline(out, Color(0.98, 0.68, 0.22, 0.92), 2.5)
+				var ctr := _board_to_screen(_cell_center(cell))
+				_draw_badge(ctr + Vector2(0, hex_size * 0.35 * board_scale),
+					str(gname), Color(1.0, 0.82, 0.4), 11)
+	# 2. 黄星 / 胜利区叠层（本体+周边6格=-1区；距离2=+1边界）
+	if ov_star and ter.has("star"):
+		var star: Array = ter["star"]
+		for r in range(rows):
+			for c in range(cols):
+				var cell := [r, c]
+				var d := _hex_dist(star, cell)
+				if d == 2:
+					var pts2 := _hex_points(cell)
+					draw_colored_polygon(pts2, Color(0.9, 0.9, 0.2, 0.09))
+					var out2 := pts2.duplicate()
+					out2.append(pts2[0])
+					draw_polyline(out2, Color(0.9, 0.9, 0.3, 0.5), 1.6)
+				elif d == 1:
+					var pts1 := _hex_points(cell)
+					draw_colored_polygon(pts1, Color(1.0, 0.85, 0.1, 0.24))
+					var out1 := pts1.duplicate()
+					out1.append(pts1[0])
+					draw_polyline(out1, Color(1.0, 0.88, 0.2, 0.85), 2.4)
+				elif d == 0:
+					var pts0 := _hex_points(cell)
+					draw_colored_polygon(pts0, Color(1.0, 0.92, 0.15, 0.36))
+					var out0 := pts0.duplicate()
+					out0.append(pts0[0])
+					draw_polyline(out0, Color(1.0, 0.98, 0.3, 1.0), 3.5)
+					_draw_badge(_board_to_screen(_cell_center(cell)),
+						"★黄星", Color(1.0, 0.95, 0.3), 13)
+	# 3. 入场点叠层
+	if ov_entry and ter.has("entry"):
+		var entry: Dictionary = ter["entry"]
+		for cell in entry.get("JP", []):
+			var pts := _hex_points(cell)
+			draw_colored_polygon(pts, Color(0.95, 0.2, 0.2, 0.34))
+			var out := pts.duplicate()
+			out.append(pts[0])
+			draw_polyline(out, Color(1.0, 0.32, 0.32, 0.98), 3.5)
+			_draw_badge(_board_to_screen(_cell_center(cell)) + Vector2(0, hex_size * 0.25 * board_scale),
+				"日入场", Color(1.0, 0.55, 0.5), 12)
+		for cell in entry.get("MING", []):
+			var pts := _hex_points(cell)
+			draw_colored_polygon(pts, Color(1.0, 0.82, 0.15, 0.34))
+			var out := pts.duplicate()
+			out.append(pts[0])
+			draw_polyline(out, Color(1.0, 0.9, 0.25, 0.98), 3.5)
+			_draw_badge(_board_to_screen(_cell_center(cell)) + Vector2(0, hex_size * 0.25 * board_scale),
+				"明入场", Color(1.0, 0.92, 0.45), 12)
+	# 4. 网格线叠层
+	if ov_grid:
+		for r in range(rows):
+			for c in range(cols):
+				var pts := _hex_points([r, c])
+				pts.append(pts[0])
+				draw_polyline(pts, Color(1.0, 1.0, 1.0, 0.45), 1.3)
+	# 5. 溪流格边叠层
+	if ov_streams and ter.has("stream_edges"):
+		for pair in ter["stream_edges"]:
+			var a: Array = pair[0]
+			var b: Array = pair[1]
+			var edge := _shared_hex_edge(a, b)
+			if edge.size() == 2:
+				draw_line(edge[0], edge[1], Color(0.0, 0.18, 0.35, 0.85), 8.5, true)
+				draw_line(edge[0], edge[1], Color(0.15, 0.85, 1.0, 0.98), 4.5, true)
+			else:
+				# 非相邻误配：画红线警示
+				draw_line(_board_to_screen(_cell_center(a)),
+					_board_to_screen(_cell_center(b)), Color(1.0, 0.15, 0.15, 0.95), 4.0, true)
+	# 6. 石桥格边叠层
+	if ov_bridges and ter.has("bridge_edges"):
+		for pair in ter["bridge_edges"]:
+			var a: Array = pair[0]
+			var b: Array = pair[1]
+			var edge := _shared_hex_edge(a, b)
+			if edge.size() == 2:
+				var p1 := edge[0]
+				var p2 := edge[1]
+				var mid := (p1 + p2) * 0.5
+				var normal := (p2 - p1).orthogonal().normalized() * 11.0
+				draw_line(p1, p2, Color(0.35, 0.18, 0.0, 0.9), 11.0, true)
+				draw_line(p1, p2, Color(1.0, 0.78, 0.15, 1.0), 6.0, true)
+				draw_line(mid - normal, mid + normal, Color(1.0, 0.95, 0.65, 1.0), 3.5, true)
+				_draw_badge(mid, "石桥", Color(1.0, 0.9, 0.35), 11)
+			else:
+				draw_line(_board_to_screen(_cell_center(a)),
+					_board_to_screen(_cell_center(b)), Color(1.0, 0.15, 0.15, 0.95), 4.0, true)
 
 
 func _hex_points(cell: Array) -> PackedVector2Array:
@@ -1790,6 +2097,17 @@ func _uname(uid: String) -> String:
 	if uid == "" or not static_data.has("units"):
 		return uid
 	return static_data["units"][uid]["name"]
+
+
+func _is_feared(uid: String) -> bool:
+	if uid == "" or not static_data.get("units", {}).has(uid):
+		return false
+	var spec: Dictionary = static_data["units"][uid]
+	if spec.get("side") != "JP":
+		return false
+	var m: int = int(obs.get("morale", 5))
+	var sh = spec.get("shake")
+	return (m == 2 or m == 3) and sh != null and int(sh) == m
 
 
 func _cell_name(cell: Array) -> String:

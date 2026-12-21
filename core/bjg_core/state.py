@@ -129,7 +129,7 @@ class Game:
         # RL 适配层可注入 hook(kind, n, info)->list[int]，把骰子外化为
         # OpenSpiel 机会节点；None 时走内置 RNG，行为与原版完全一致。
         self.dice_hook = None
-        self.state = State(seed=seed, opts=opts or {"bombard": False})
+        self.state = State(seed=seed, opts=dict(opts) if opts else {"bombard": False})
         self.state.opts.setdefault("bombard", False)
         for uid in D.UNIT_IDS:
             self.state.units[uid] = UnitState(uid=uid, side=D.UNITS[uid]["side"])
@@ -272,6 +272,12 @@ class Game:
         for c in D.ENTRY[u.side]:
             if c in enemy:
                 continue
+            # 场内入场格（如日军上线 (2,0)）允许直接停留在首格本身（前提未被占据）
+            if 0 <= c[0] < D.ROWS and 0 <= c[1] < D.COLS and c not in occupied:
+                key = (c,)
+                if key not in seen:
+                    seen.add(key)
+                    results.append([c])
             dfs(c, [], {c})
         return results
 
@@ -286,6 +292,8 @@ class Game:
         if u.status == OFFBOARD:
             u.status, u.entered = ONBOARD, True
             self._emit("enter", unit=u.uid, cell=list(path[0]))
+        self._set_cell(u, path[-1])
+        self._emit("move", unit=u.uid, path=[list(p) for p in path])
         for step in path:
             eff = self._hill_effect(u, frm, step)
             if eff == "flip":
@@ -293,9 +301,9 @@ class Game:
                 self._emit("flip", unit=u.uid, reason="hill")
             elif eff == "morale":
                 self._morale_shift(1 if u.side == MING else -1, "hill_move")
+                if self.state.winner:
+                    return
             frm = step
-        self._set_cell(u, path[-1])
-        self._emit("move", unit=u.uid, path=[list(p) for p in path])
 
     # ---------- 战斗 ----------
     def _flank_bonus(self, attacker: UnitState, defender: UnitState) -> tuple[int, list[str]]:
@@ -315,12 +323,35 @@ class Game:
                 contributors.append(f.uid)
         return len(contributors), contributors
 
+    def _move_start(self, u: UnitState, path: list[tuple[int, int]]) -> tuple[int, int] | None:
+        if u.status != OFFBOARD:
+            return u.cell
+        if not path:
+            return None
+        for c in D.ENTRY[u.side]:
+            if path[0] == c:
+                return None
+            if path[0] in H.neighbors_cached(c, D.ROWS, D.COLS):
+                return c
+        return None
+
+    @staticmethod
+    def _path_crossed_stream(start: tuple[int, int] | None, path: list[tuple[int, int]]) -> bool:
+        prev = start
+        for step in path:
+            if prev is not None and D.is_stream_edge(prev, step) and not D.is_bridge_edge(prev, step):
+                return True
+            prev = step
+        return False
+
     def _resolve_attack(self, attacker: UnitState, defender: UnitState,
-                        attack_from) -> dict:
+                        attack_from, move_crossed_stream: bool = False) -> dict:
         s = self.state
         bonus, contributors = self._flank_bonus(attacker, defender)
-        crossed = D.is_stream_edge(attack_from, defender.cell) and \
-            not D.is_bridge_edge(attack_from, defender.cell)
+        crossed = move_crossed_stream or (
+            D.is_stream_edge(attack_from, defender.cell)
+            and not D.is_bridge_edge(attack_from, defender.cell)
+        )
         total = attacker.atk + bonus - (1 if crossed else 0)
         a_hill, d_hill = D.is_hill(attack_from), D.is_hill(defender.cell)
         if a_hill and not d_hill:
@@ -399,7 +430,9 @@ class Game:
         for _ in range(2):
             if s.winner or s.phase != PH_ACT:
                 return
-            if s.side_to_move in s.passed or not self._has_active_options(s.side_to_move):
+            if s.side_to_move in s.passed:
+                s.side_to_move = self._other(s.side_to_move)
+            elif not self._has_active_options(s.side_to_move):
                 s.passed.add(s.side_to_move)
                 self._emit("pass", side=s.side_to_move, reason="no_options")
                 s.side_to_move = self._other(s.side_to_move)
@@ -419,16 +452,16 @@ class Game:
 
     def _end_action(self) -> None:
         s = self.state
-        # 结束阶段：勘误2 黄星检查
-        ring6 = set(H.neighbors_cached(D.STAR, D.ROWS, D.COLS))
+        # 结束阶段：勘误2 黄星检查（黄星本体及周边 6 格）
+        ring6 = set(H.neighbors_cached(D.STAR, D.ROWS, D.COLS)) | {D.STAR}
         ming_near = any(u.cell in ring6 for u in self.onboard(MING))
         within2 = H.cells_within(D.STAR, 2, D.ROWS, D.COLS)
         ming_far = any(u.cell in within2 for u in self.onboard(MING))
+        self._emit("end_phase", turn=s.turn)
         if ming_near:
             self._morale_shift(-1, "star_ring6")
         elif not ming_far:
             self._morale_shift(1, "star_empty2")
-        self._emit("end_phase", turn=s.turn)
         if s.winner:
             return
         if s.turn >= 8:
@@ -481,8 +514,8 @@ class Game:
                 acts.append(Action("advance", unit=uid, cell=s.advance_cell))
             acts.append(Action("advance_skip", unit=uid))
             return acts
-        # PH_ACT
-        acts: list[Action] = [Action("pass")]
+        # PH_ACT：按原版规则 4.35，无「整回合放弃 pass」，每轮必须激活 1 支部队（可待命 wait）
+        acts: list[Action] = []
         side = s.side_to_move
         occ = self._occ if getattr(self, "_occ", None) is not None else self._rebuild_occ()
         for u in s.units.values():
@@ -536,7 +569,8 @@ class Game:
         acts = []
         if d.face == FORMED:
             acts.append(Action("combat", choice="flip"))
-        acts.append(Action("combat", choice="eliminate"))
+        else:
+            acts.append(Action("combat", choice="eliminate"))
         if s.weather == CLEAR:
             for c in self._retreat_cells(d):
                 acts.append(Action("combat", choice="retreat", cell=c))
@@ -587,7 +621,8 @@ class Game:
                 s.phase = PH_ACT
                 u = s.units[ctx["unit"]]
                 if ctx.get("attack_target"):
-                    self._do_attack(u, s.units[ctx["attack_target"]], u.cell)
+                    self._do_attack(u, s.units[ctx["attack_target"]], u.cell,
+                                    move_crossed_stream=bool(ctx.get("crossed_stream", False)))
                 else:
                     self._finish_activation(u)
             return
@@ -597,20 +632,16 @@ class Game:
         if s.phase == PH_ADVANCE:
             if a.kind == "advance":
                 u = s.units[a.unit]
-                self._apply_move(u, [s.advance_cell])
                 self._emit("advance", unit=u.uid, cell=list(s.advance_cell))
+                self._apply_move(u, [s.advance_cell])
+                if s.winner:
+                    return
             else:
                 self._emit("advance_skip", unit=a.unit)
             s.advance_queue.pop(0)
             self._prune_advance()
             return
         # PH_ACT
-        if a.kind == "pass":
-            s.passed.add(s.side_to_move)
-            self._emit("pass", side=s.side_to_move, reason="voluntary")
-            s.side_to_move = self._other(s.side_to_move)
-            self._auto_skip_if_needed()
-            return
         u = s.units[a.unit]
         if a.kind == "wait":
             self._emit("wait", unit=u.uid)
@@ -632,6 +663,8 @@ class Game:
         if a.kind == "move":
             entering = u.status == OFFBOARD
             self._apply_move(u, a.path)
+            if s.winner:
+                return
             if entering and self._maybe_bombard(u, None):
                 return
             self._finish_activation(u)
@@ -641,14 +674,20 @@ class Game:
             return
         if a.kind == "move_attack":
             entering = u.status == OFFBOARD
+            start = self._move_start(u, a.path)
+            crossed = self._path_crossed_stream(start, a.path)
             self._apply_move(u, a.path)
-            if entering and self._maybe_bombard(u, a.target):
+            if s.winner:
                 return
-            self._do_attack(u, s.units[a.target], u.cell)
+            if entering and self._maybe_bombard(u, a.target, crossed):
+                return
+            self._do_attack(u, s.units[a.target], u.cell,
+                            move_crossed_stream=crossed)
             return
         raise IllegalAction(f"unknown kind {a.kind}")
 
-    def _maybe_bombard(self, u: UnitState, attack_target: str | None) -> bool:
+    def _maybe_bombard(self, u: UnitState, attack_target: str | None,
+                       crossed_stream: bool = False) -> bool:
         """杨元进场落地触发车营炮击（可选规则）。返回 True 表示进入炮击决策点。"""
         s = self.state
         if u.uid != "yangyuan" or not s.opts.get("bombard"):
@@ -658,14 +697,17 @@ class Game:
         self._emit("bombard_roll", die=die, shots=s.bombard_shots)
         if s.bombard_shots <= 0:
             return False
-        s.after_bombard = {"unit": u.uid, "attack_target": attack_target}
+        s.after_bombard = {"unit": u.uid, "attack_target": attack_target,
+                           "crossed_stream": crossed_stream}
         s.phase = PH_BOMBARD
         s.side_to_move = MING
         return True
 
-    def _do_attack(self, attacker: UnitState, defender: UnitState, frm) -> None:
+    def _do_attack(self, attacker: UnitState, defender: UnitState, frm,
+                   move_crossed_stream: bool = False) -> None:
         s = self.state
-        cb = self._resolve_attack(attacker, defender, frm)
+        cb = self._resolve_attack(attacker, defender, frm,
+                                  move_crossed_stream=move_crossed_stream)
         if s.winner:
             return
         if cb["win"]:
@@ -689,21 +731,29 @@ class Game:
                 self._finish_activation(att)
             return
         if a.choice == "eliminate":
+            old = d.cell
             self._eliminate(d, "combat_disrupted")
-            s.combat = None
-            if not s.winner:
-                s.phase = PH_ACT
-                self._finish_activation(att)
+            if s.winner:
+                s.combat = None
+                return
+            # 守方阵亡后，攻方本次攻击者 + 未抵消侧翼友军可依次选择进占守方原格
+            queue = [att.uid] + [c for c in cb["contributors"]]
+            s.advance_queue = queue
+            s.advance_cell = old
+            s.phase = PH_ADVANCE
+            s.side_to_move = att.side
+            self._prune_advance()
             return
         if a.choice == "retreat":
             old = d.cell
             extra = D.is_hill(a.cell)
             self._set_cell(d, a.cell)
+            self._emit("retreat", unit=d.uid, frm=list(old), to=list(a.cell))
             self._morale_shift(1 if d.side == MING else -1, "retreat")
             if extra and not s.winner:
                 self._morale_shift(1 if d.side == MING else -1, "retreat_hill")
-            self._emit("retreat", unit=d.uid, frm=list(old), to=list(a.cell))
             if s.winner:
+                s.combat = None
                 return
             # 进占队列：进攻者 + 未抵消侧翼友军
             queue = [att.uid] + [c for c in cb["contributors"]]
@@ -800,6 +850,7 @@ class Game:
         g.state = s
         g._occ = g._rebuild_occ()
         g._legal_cache = None
+        g.dice_hook = None
         g.events = [Event(e["kind"], {k: v for k, v in e.items() if k != "kind"})
                     for e in d["events"]]
         return g

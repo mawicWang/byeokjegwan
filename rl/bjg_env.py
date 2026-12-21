@@ -45,8 +45,7 @@ def _build_action_table() -> list[Action]:
         if D.UNITS[t]["side"] == JP:
             acts.append(Action("bombard", target=t))
     acts.append(Action("bombard_skip"))
-    # act
-    acts.append(Action("pass"))
+    # act（无整回合 pass，仅逐单位激活）
     for uid in UNIT_IDS:
         acts.append(Action("wait", unit=uid))
         acts.append(Action("rally", unit=uid))
@@ -64,10 +63,12 @@ def _build_action_table() -> list[Action]:
                     if n2 == start:
                         continue
                     acts.append(Action("move", unit=uid, path=[n1, n2]))
-                    for t in UNIT_IDS:
-                        if D.UNITS[t]["side"] != D.UNITS[uid]["side"]:
-                            acts.append(Action("move_attack", unit=uid,
-                                               path=[n1, n2], target=t))
+                    # 仅骑兵（明军除杨元外）可 2 格奔袭并攻击；步兵永不可 2 格 move_attack
+                    if D.UNITS[uid]["cavalry"]:
+                        for t in UNIT_IDS:
+                            if D.UNITS[t]["side"] != D.UNITS[uid]["side"]:
+                                acts.append(Action("move_attack", unit=uid,
+                                                   path=[n1, n2], target=t))
     # combat：翻面/阵亡/撤退到任意格（合法性由 mask 过滤方向）
     acts.append(Action("combat", choice="flip"))
     acts.append(Action("combat", choice="eliminate"))

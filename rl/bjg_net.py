@@ -104,9 +104,10 @@ class ResMLP(nn.Module):
 
 class BjgNet(nn.Module):
     def __init__(self, ch: int = 64, n_blocks: int = 4, gdim: int = 128,
-                 policy_rank: int = 64):
+                 policy_rank: int = 128):
         super().__init__()
         self.register_buffer("gather", _hex_gather_index())
+        self.n_cells = _ROWS * _COLS
         self.stem = HexConv(N_PLANES, ch)
         self.stem_norm = nn.GroupNorm(8, ch)
         self.g_mlp = nn.Sequential(
@@ -114,26 +115,35 @@ class BjgNet(nn.Module):
             nn.Linear(gdim, gdim), nn.ReLU())
         self.blocks = nn.ModuleList([HexResBlock(ch, gdim)
                                      for _ in range(n_blocks)])
-        self.fuse_dim = ch + gdim
-        self.fuse = nn.Sequential(ResMLP(self.fuse_dim), ResMLP(self.fuse_dim))
+        # 空间保留输出头：用 1x1 卷积降通道后展平全部 48 格，不再用全局平均池化抹平坐标
+        self.p_conv = nn.Conv1d(ch, 16, kernel_size=1)
+        self.p_norm = nn.GroupNorm(4, 16)
         self.policy = nn.Sequential(
-            nn.Linear(self.fuse_dim, policy_rank), nn.ReLU(),
+            nn.Linear(16 * self.n_cells + gdim, policy_rank),
+            nn.LayerNorm(policy_rank),
+            nn.ReLU(),
             nn.Linear(policy_rank, N_ACTIONS))
+        self.v_conv = nn.Conv1d(ch, 8, kernel_size=1)
+        self.v_norm = nn.GroupNorm(4, 8)
         self.value = nn.Sequential(
-            nn.Linear(self.fuse_dim, 64), nn.ReLU(),
-            nn.Linear(64, 1), nn.Tanh())
+            nn.Linear(8 * self.n_cells + gdim, 128),
+            nn.ReLU(),
+            nn.Linear(128, 1),
+            nn.Tanh())
 
     def forward(self, board: torch.Tensor, glob: torch.Tensor):
-        """board [B,30,6,9], glob [B,92] → (logits [B,N_ACTIONS], value [B])。"""
+        """board [B,33,6,8], glob [B,94] → (logits [B,N_ACTIONS], value [B])。"""
         B = board.shape[0]
         x = board.reshape(B, N_PLANES, -1)
         g = self.g_mlp(glob)
         x = F.relu(self.stem_norm(self.stem(x, self.gather)))
         for blk in self.blocks:
             x = blk(x, g, self.gather)
-        pooled = x.mean(dim=-1)
-        h = self.fuse(torch.cat([pooled, g], dim=-1))
-        return self.policy(h), self.value(h).squeeze(-1)
+        p_feat = F.relu(self.p_norm(self.p_conv(x))).reshape(B, -1)
+        v_feat = F.relu(self.v_norm(self.v_conv(x))).reshape(B, -1)
+        logits = self.policy(torch.cat([p_feat, g], dim=-1))
+        value = self.value(torch.cat([v_feat, g], dim=-1)).squeeze(-1)
+        return logits, value
 
     @torch.inference_mode()
     def infer(self, obs: np.ndarray, legal_ids: list[int]):

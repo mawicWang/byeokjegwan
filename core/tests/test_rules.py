@@ -33,11 +33,11 @@ def put(g, uid, cell, face=FORMED):
 # ---------- 官方示例（第11页） ----------
 def test_official_example_1():
     g = fresh()
-    put(g, "kuroda", (1, 2))                 # 黑田 列阵 攻3 在小丸山(山丘)
+    put(g, "kuroda", (1, 1))                 # 黑田 列阵 攻3 在小丸山(山丘)
     put(g, "zhadashou", (2, 2), DISRUPTED)   # 查大受 散乱 防7 黄星(平地)
-    put(g, "tachibana", (1, 3))              # 侧翼+1（even-r (1,3)邻守格(2,2)，格边无溪流）
+    put(g, "tachibana", (1, 2))              # 侧翼+1（odd-r (1,2)邻守格(2,2)，格边无溪流）
     g.rng.seed(5)                            # 骰(5,3) 山地优势取大5
-    cb = g._resolve_attack(g.state.units["kuroda"], g.state.units["zhadashou"], (1, 2))
+    cb = g._resolve_attack(g.state.units["kuroda"], g.state.units["zhadashou"], (1, 1))
     assert cb["win"] is True
     ev = [e for e in g.events if e.kind == "combat"][-1]
     assert ev.payload["total"] == 4 and ev.payload["die"] == 5
@@ -84,11 +84,11 @@ def test_bridge_ignores_stream():
     g._resolve_attack(g.state.units["kuroda"], g.state.units["zhadashou"], (2, 0))
     ev = [e for e in g.events if e.kind == "combat"][-1]
     assert ev.payload["stream"] is False and ev.payload["total"] == 3
-    # 非桥溪流边攻击 -1：(3,0)-(3,1) 有溪流无桥，同地形 → total=3-1=2
+    # 非桥溪流边攻击 -1：(4,0)-(4,1) 有溪流无桥，同地形 → total=3-1=2
     g2 = fresh()
-    put(g2, "kuroda", (3, 0))
-    put(g2, "zhadashou", (3, 1), DISRUPTED)
-    g2._resolve_attack(g2.state.units["kuroda"], g2.state.units["zhadashou"], (3, 0))
+    put(g2, "kuroda", (4, 0))
+    put(g2, "zhadashou", (4, 1), DISRUPTED)
+    g2._resolve_attack(g2.state.units["kuroda"], g2.state.units["zhadashou"], (4, 0))
     ev2 = [e for e in g2.events if e.kind == "combat"][-1]
     assert ev2.payload["stream"] is True and ev2.payload["total"] == 2
 
@@ -158,9 +158,9 @@ def test_cannot_pass_enemy():
 def test_flank_negation():
     g = fresh()
     put(g, "zhangshijue", (2, 3))            # 攻方
-    put(g, "lirubai", (1, 4))                # 攻方友军 邻守格(even-r)
+    put(g, "lirubai", (1, 3))                # 攻方友军 邻守格(odd-r NW)
     put(g, "tachibana", (2, 4), DISRUPTED)   # 守方
-    put(g, "kuroda", (1, 5))                 # 守方友军 邻 lirubai 且在守格环内
+    put(g, "kuroda", (1, 4))                 # 守方友军 邻 lirubai 且在守格环内(NE)
     bonus, contrib = g._flank_bonus(g.state.units["zhangshijue"], g.state.units["tachibana"])
     assert bonus == 0 and contrib == []
 
@@ -266,7 +266,9 @@ def test_entry_is_act_phase_move():
     assert g.state.phase == PH_ACT and g.state.side_to_move == JP
     acts = g.legal_actions()
     km = [a for a in acts if a.kind == "move" and a.unit == "kuroda"]
-    firsts = {nb for c in D.ENTRY[JP] for nb in H.neighbors(c, D.ROWS, D.COLS)}
+    firsts = {nb for c in D.ENTRY[JP] for nb in H.neighbors(c, D.ROWS, D.COLS)} | {
+        c for c in D.ENTRY[JP] if 0 <= c[0] < D.ROWS and 0 <= c[1] < D.COLS
+    }
     assert km and all(a.path[0] in firsts for a in km)
     assert all(1 <= len(a.path) <= 2 for a in km)
     # 未到场(entry=2)的单位第1回合不能进场
@@ -290,32 +292,27 @@ def test_entry_official_kuroda_upper_line():
 
 
 def test_hex_left_edge_adjacency():
-    # 左缘邻接回归（2026-12-19 误改邻接表事故后固化）：与像素格心几何一致
-    assert H.neighbors((5, 0), D.ROWS, D.COLS) == [(5, 1), (4, 0)]
+    # odd-r 6x8 左缘邻接校验：偶数行偏左，奇数行右偏半格
+    assert H.neighbors((5, 0), D.ROWS, D.COLS) == [(5, 1), (4, 0), (4, 1)]
     assert (2, 0) in H.neighbors((1, 0), D.ROWS, D.COLS)
-    assert (1, 1) in H.neighbors((2, 0), D.ROWS, D.COLS)
-    # 偶数行右上邻格（官方示例1侧翼依赖）
-    assert (1, 3) in H.neighbors((2, 2), D.ROWS, D.COLS)
+    assert (1, 0) in H.neighbors((2, 0), D.ROWS, D.COLS)
+    # 偶数行右上邻格（小丸山 (1,2) 邻黄星 (2,2)）
+    assert (1, 2) in H.neighbors((2, 2), D.ROWS, D.COLS)
+    assert (1, 1) in H.neighbors((2, 2), D.ROWS, D.COLS)
     # 不相邻的不得误判
-    assert (4, 1) not in H.neighbors((5, 0), D.ROWS, D.COLS)
     assert (3, 0) not in H.neighbors((5, 0), D.ROWS, D.COLS)
 
 
 def test_entry_official_kuroda_lower_line_hill():
-    # 规则书示例另一分支：下线(5,0)出发登望客岘(4,2)并翻散乱。
-    # (5,0)邻格仅(4,0)/(5,1)，故两步路径必经其一；(4,0)只是途经格、不是入场点。
+    # 下线入场点 (5,-1)：两步可经 (4,0) 或 (5,0) 登望客岘 (4,1) 并翻散乱
     g = fresh(side=JP)
     acts = g.legal_actions()
     km = [a for a in acts if a.kind == "move" and a.unit == "kuroda"]
     assert any(a.path == [(4, 0), (4, 1)] for a in km)
-    assert any(a.path == [(5, 1), (4, 1)] for a in km)
-    # 入场点只有(2,0)/(5,0)：(4,1)不是任何入场点的邻格，不得一步直达
-    assert not any(a.path == [(4, 1)] for a in km)
-    # 两步上限内到山脚(4,1)保持列阵；登望客岘(4,2)翻散乱需再一步（下次激活）
+    assert any(a.path == [(5, 0), (4, 1)] for a in km)
     g.step(Action("move", unit="kuroda", path=[(4, 0), (4, 1)]))
     u = g.state.units["kuroda"]
-    assert u.cell == (4, 1) and u.face == FORMED
-    assert not any(a.path[-1] == (4, 2) for a in km)
+    assert u.cell == (4, 1) and u.face == DISRUPTED
 
 
 def test_entry_later_turn_and_blocked():

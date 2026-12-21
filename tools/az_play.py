@@ -71,7 +71,7 @@ def load_net(ckpt_path: str, ch: int, blocks: int) -> BjgNet:
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, required=True)
-    p.add_argument("--ckpt", default=str(ROOT / "runs_az" / "main1" / "checkpoint.pt"))
+    p.add_argument("--ckpt", default=str(ROOT / "runs_az" / "main" / "checkpoint.pt"))
     p.add_argument("--side", choices=["JP", "MING", "BOTH"], default="BOTH")
     p.add_argument("--delay", type=float, default=0.6)
     p.add_argument("--games", type=int, default=0, help="0=无限循环")
@@ -116,7 +116,11 @@ def main():
         else:
             print(f"—— 第 {gi} 局开始 ——", flush=True)
         cli.request({"cmd": "new", "seed": seed_rng.randrange(1, 10**9)})
-        time.sleep(1.0)
+        # 清除之前回放客户端留在 Godot 里的横幅，恢复正常人机交互提示条
+        st0 = cli.request({"cmd": "serialize"})
+        initial_state = st0["state"]
+        cli.request({"cmd": "load", "state": initial_state, "banner": ""})
+        time.sleep(0.5)
         decisions = 0
         steps = 0
         while True:
@@ -127,6 +131,18 @@ def main():
                 s = bs.engine.state
                 print(f"对局结束 winner={s.winner} reason={s.win_reason} "
                       f"steps={steps}", flush=True)
+                # 自动保存人机对局完整记录供复盘
+                import json as _json
+                hdir = Path(a.ckpt).resolve().parent / "human_games"
+                hdir.mkdir(parents=True, exist_ok=True)
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                out_f = hdir / f"game_{stamp}_g{gi}.json"
+                out_f.write_text(_json.dumps({
+                    "timestamp": stamp, "ai_side": a.side, "iter": it,
+                    "sims": a.sims, "winner": s.winner, "win_reason": s.win_reason,
+                    "steps": steps, "final_state": st["state"],
+                }, ensure_ascii=False))
+                print(f"人机棋谱已保存：{out_f}", flush=True)
                 break
             player = bs.current_player()
             side = "JP" if player == 0 else "MING"

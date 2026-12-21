@@ -9,10 +9,12 @@ config/features=PackedStringArray("4.6")
 
 [display]
 
-window/size/viewport_width=1720
-window/size/viewport_height=1075
+window/size/viewport_width=1600
+window/size/viewport_height=1000
+window/size/window_width_override=2400
+window/size/window_height_override=1500
 window/stretch/mode="canvas_items"
-window/stretch/aspect="expand"
+window/stretch/aspect="keep"
 
 [gui]
 
