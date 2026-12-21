@@ -1,114 +1,116 @@
-# 碧蹄馆 · 电子版兵棋
+# 碧蹄馆 · 电子版兵棋与 AlphaZero 训练平台
 
-明信片兵棋《碧蹄馆》（1593 碧蹄馆之战）的完整电子化实现：
-Godot 4 热座对战 UI + 纯 Python 规则引擎 + Gymnasium 风格 RL 训练接口。
-规则逐页转录自 DIY 素材规则书并实现全部勘误；UI 与核心严格分离，仅经 API 交互。
+明信片兵棋《碧蹄馆》（1593 碧蹄馆之战）的完整电子化与 AI 研究实现：
+**Godot 4 热座/观战 UI + Python/C++17 双核心规则引擎 + OpenSpiel 兼容层 + MPS GPU 加速 AlphaZero + 实时 Elo 联赛看板**。
+规则逐页转录自 DIY 素材规则书并实现全部勘误；UI 与核心严格分离，仅经 TCP JSON-lines API 交互。
 
-## 快速开始
+---
+
+## 快速开始（人机/热座游戏）
 
 ```bash
 cd 碧蹄馆
-./run_game.sh            # 启动游戏（自动拉起 Python 核心服务）
+./run_game.sh            # 启动 Godot UI（自动拉起 Python 核心服务）
 ```
 
-- 新对局：右侧"新对局"→ 设随机种子（同种子可复现）→ 可选勾选"车营炮击"。
-- 底部提示条：任何时刻都显示"现在该干什么"（当前相位+该点哪里/用哪个按钮），
-  并预告下回合进场名单；无效点击会给出橙色瞬时提示说明原因，不会毫无反应。
-- 操作：点击带淡白描边的己方棋子＝"拿起"（放大上浮+微亮）→ 此时才显示可下位置：
-  蓝格=纯移动、红敌人=攻击（就地攻击，或走过去打；明军骑兵晴天可2格奔袭）。
-  选路线：先用鼠标依次划过要走的格子（后台记录轨迹，不额外画线），再点蓝格/红敌人执行，
-  移动并攻击按划过的路线走（地形翻面/士气按实际路线结算）；未划轨迹默认最短路线；
-  右侧按钮逐条列出路线供精确选择。悬停高亮格/红敌人以蓝/橙线预览路径与步数。
-  右键/ESC/点空白=放下取消。
-  进场=点下方候场区绿框棋子拿起 → 日军第一步先点绿格选定入场点（上 (2,0) / 下 (5,0)
-  两条线任选，该格为起点·0步不计步；选定前不显示落点），明军唯一入场点 (2,8)
-  拿起时自动选定、无需点选；选定后从该点走1-2格点蓝格入场
-  （红敌人=进场并攻击）；再点绿格换线/取消选定，右键取消；
-  撤退/进占/炮击直接点高亮格（绿=进占，橙=撤退）。每步合法性由核心引擎严格校验。
-- 候场区（棋盘正下方）：双方未上场棋子按阵营排开，每枚标注名字+列阵攻/防数值；
-  绿框+「可进场」=进场回合已到（轮到本方行动时再加白框），「第N回合进场」=尚未轮到，
-  「已阵亡」=移出游戏。进场=行动阶段的一次正常移动（从进场线首格走1-2格入战场），
-  本回合未进场的棋子以后回合仍可进场。
-- 棋子质感：纸板厚度+投影；米白边框=列阵面(正面)，蓝灰边框=散乱面(背面)；
-  名字标签绿字=列阵、橙字=散乱；压暗=本回合已行动。
-- 保存/读取：右侧按钮，存档在 Godot user://save.json。
-- 规则摘要：右侧"规则摘要"按钮。
+- **新对局**：右侧「新对局」→ 设随机种子（同种子可复现）→ 可选勾选「车营炮击」。
+- **底部提示条**：实时提示当前相位、可操作目标及下回合增援名单；无效点击给出橙色瞬时原因提示。
+- **操作**：点击带淡白描边的己方棋子拿起 → 蓝格=移动、红敌人=攻击（明军骑兵晴天可 2 格奔袭）。可鼠标依次划过格子指定路径，悬停高亮格预览路线与步数，右键/ESC/点空白取消。
+- **进场**：点下方候场区绿框棋子拿起 → 日军选上 `(2,0)` / 下 `(5,0)` 入口，明军自动选定 `(2,8)` → 走 1–2 格入场（或进场并攻击）。
+- **棋子状态**：米白边框/绿字=列阵面，蓝灰边框/橙字=散乱面，压暗=本回合已行动，畏战徽章=不可进攻/移动。
+- **人机对弈**（AI 接管一方，使用 C++17 `FastAZBot`）：
+  ```bash
+  PYTHONPATH= .venv/bin/python -u tools/az_play.py --port <服务端口> --side JP --ckpt runs_az/v2/checkpoint.pt --sims 128
+  ```
 
-依赖：Godot 4.x（本机 /usr/local/bin/godot 已装 4.6.2）+ Python 3.10+（零第三方依赖）。
+依赖：Godot 4.x（本机 `/usr/local/bin/godot`）+ Python 3.10+（核心零依赖；RL 与看板使用 `.venv` 中的 PyTorch / NumPy / OpenSpiel）+ Apple Clang / `c++`（C++17 原生加速自动编译）。
 
-## 目录
+---
 
+## 目录结构
+
+```text
+core/bjg_core/    Python 权威规则引擎（状态机/合法动作/战斗/事件流，零依赖，确定性可重放）
+core/bjg_fast/    C++17 原生加速核心（bjg_fast.cpp 状态引擎 + mcts_fast.cpp 批量 MCTS，导入自动编译）
+core/server.py    TCP JSON-lines 服务（Godot UI 专用适配层）
+core/tests/       全量规则回归 + 双核心影子比对（test_fast_shadow.py）+ C++ MCTS 校验（test_fast_mcts.py）
+rl/               AlphaZero 训练与评测全家桶：
+  bjg_env.py      固定动作表（20,879 动作）与空间/全局张量编码（[33,6,8] + [94]）
+  bjg_spiel.py    OpenSpiel 显式随机机会节点封装（"python_bjg"）
+  bjg_net.py      空间保留 Hex-ResNet（F.linear 融合 HexConv + 稀疏合法动作策略头）
+  az_batched.py   C++ FastMCTSPool + A/B 双缓冲 MPS FP16 流水线 + 统一推理器 FastAZBot
+  az_train.py     多进程并发自博弈 + KataGo Playout Cap + PFSP 梯度陪练 + 稀疏策略训练
+  az_distill.py   Top 联赛 Bot 棋谱并行生成与 MPS GPU 教师蒸馏
+  common.py       统一基础设施（设备选择、原子存盘、Bot 插件加载、联赛拉取）
+  bots/           外部规则/搜索 Bot 插件目录（自动接入联赛与 PFSP 陪练池）
+  test_rl.py      RL 编码、网络、公共组件与批量搜索单元测试
+tools/            az_league.py（实时 Elo 联赛与 #perf 速度看板）、az_replay.py（Godot 直播回放）、az_play.py（人机对弈）
+godot/            Godot 4.6 前端项目（纯渲染与交互，不含规则逻辑）
+docs/             规则规格 / 架构设计 / 训练设计 / Bot 研究与迭代报告
+runs_az/          AlphaZero 训练产物（checkpoint / TensorBoard / 棋谱 / 联赛记录，不入库）
+run_game.sh       一键启动游戏
+run_train.sh      一键启动 AlphaZero 训练（caffeinate 防休眠 + 断点续训）
 ```
-core/bjg_core/    规则引擎（状态机/合法动作/战斗/事件流，零依赖，确定性可重放）
-core/server.py    TCP JSON-lines 服务（UI 专用适配层）
-core/tests/       27 项规则测试（含官方示例回归、进场/进占回归、勘误、千局冒烟）
-rl/               BjgEnv（obs 198 维 / 40392 固定动作 + mask）+ 基线 + selfplay + ppo.py 训练器
-godot/            Godot 4.6 项目（渲染/高亮/面板，不含规则逻辑）
-tools/            素材管线 + api_demo.py 脚本对局 + model_play.py 模型玩家
-docs/             规则规格 / 架构设计 / 训练框架指南
-runs/             训练产物（checkpoint / eval_log / train.log）
-run_game.sh       一键启动
-run_train.sh      一键夜训练（防睡眠）
-```
 
-## 验证
+---
+
+## ⚠️ 双核心维护铁律（必读）
+
+本项目同时维护 Python 权威核心（`core/bjg_core/`，服务于 Godot UI 与测试基准）与 C++17 加速核心（`core/bjg_fast/`，服务于 AlphaZero 训练、蒸馏、联赛与人机推理）：
+
+> **任何游戏规则逻辑改动，必须同步更新 `core/bjg_core/` 与 `core/bjg_fast/` 两端，并运行全量影子测试验证逐帧完全一致（观测张量误差 `0.000e+00`），严禁只改一端。**
 
 ```bash
-# 规则测试（19 项）
-/opt/homebrew/bin/python3.13 -m pytest core/tests -q
-# RL 冒烟：1000 局随机 + 200 局启发式（掩码↔引擎合法性一一对应校验）
-.venv/bin/python rl/selfplay.py --games 1000 --agent random
-.venv/bin/python rl/selfplay.py --games 200 --agent heuristic
-# UI↔核心整局冒烟（headless，含存读档一致性）
+# 规则测试 + 双核心影子比对 + C++ MCTS + RL 单测
+PYTHONPATH=core:. .venv/bin/python -m pytest core/tests/ rl/test_rl.py -q
+
+# UI ↔ 核心整局冒烟（headless，含存读档一致性）
 /usr/local/bin/godot --headless --path godot -- --smoke
 ```
 
-当前全部通过：19 测试全绿；1000 局随机全终局（JP 518 / MING 482）；
-200 局启发式（MING 183）；UI 冒烟 `SMOKE SAVE/LOAD OK` + `SMOKE OK`。
+---
 
-## 训练（PPO 自博弈，已实现）
-
-```bash
-./run_train.sh 10                 # 通宵训练10小时（caffeinate防睡眠），日志 runs/train.log
-.venv/bin/python rl/ppo.py --iters 200 --games-per-iter 16   # 按迭代数训练
-```
-
-- 网络 195→256×2 MLP + 40446 动作头（mask 屏蔽非法）+ 价值头；GAE+clip PPO；
-  对手池 self/random/heuristic 混合防策略循环；多进程收集对局。
-- 防熵坍缩：无胜负对局（1200 步上限截断）剔除出训练；熵系数 `--ent-coef`（默认 0.02）；
-  熵低于 `--min-entropy` 连续 5 迭代自动回滚最近评估 checkpoint。
-  看板上 loss 接近 0 且 `loss/entropy` 崩到 0、`game/avg_steps` 暴涨 = 策略退化信号，
-  应看 `eval/*` 胜率而非 loss 判断进步。
-- 产物：`runs/ckpt_latest.pt`、`runs/ckpt_iter_N.pt`、`runs/eval_log.jsonl`
-  （每 10 迭代对 random/heuristic 各 20 局评估）。
-- 模型当玩家（与 UI 实时对弈，人操另一方）：
+## AlphaZero 训练、蒸馏与实时 Elo 联赛
 
 ```bash
-.venv/bin/python tools/model_play.py --port <服务端口> --side JP --ckpt runs/ckpt_latest.pt
+# 1. 启动正式训练（4×32=128 并发 C++ MCTS + MPS FP16 + KataGo PCR + PFSP，~50 局/分）
+./run_train.sh runs_az/v2
+
+# 2. 启动实时 Elo 联赛 & 训练速度监控看板（浏览器打开 http://127.0.0.1:8050，速度页 #perf）
+PYTHONPATH= .venv/bin/python -u tools/az_league.py \
+  --run runs_az/v2 --port 8050 --sims 48 --deep-sims 192 --deep-every 9 \
+  --max-roster 32 --snapshot-every 3 --workers 6
+
+# 3. 启动 TensorBoard（http://127.0.0.1:6006）
+PYTHONPATH= .venv/bin/tensorboard --logdir runs_az/v2/tb --port 6006 --host 127.0.0.1
+
+# 4. Godot 实时回放最新对局（需先启动 ./run_game.sh 获取端口）
+PYTHONPATH= .venv/bin/python -u tools/az_replay.py --port <服务端口> --run runs_az/v2 --delay 0.15
+
+# 5. 教师蒸馏（从联赛 Top Bot 生成棋谱并预热网络）
+PYTHONPATH= .venv/bin/python -u rl/az_distill.py --run runs_az/v2 --games 600 --workers 8
 ```
 
-- 脚本观战/演示：`tools/api_demo.py --port <端口>`（双方启发式或随机）。
-- 训练曲线看板（TensorBoard）：
+核心特性详见 [docs/训练设计.md](docs/训练设计.md)：
+- **全栈加速**：C++17 状态与 MCTS 引擎 + A/B 双缓冲异步 MPS FP16 推理 + 稀疏合法动作策略头，实测自博弈吞吐达 **~50 局/分（~6,000 sims/s，约 3,000 局/小时）**。
+- **教师蒸馏 + PFSP 梯度陪练**：先通过 Top Bot 蒸馏快速跨过冷启动，再在 RL 阶段按联赛实时 Elo 匹配同段位 Bot 陪练（含速度加权与暖池保护）。
+- **实时 Elo 联赛看板**：Bradley-Terry MLE 天梯与 95% 置信区间、选手悬停概览与详情页（`#player/<name>`）、192-sim 深搜对照、以及独立训练速度演化监控页（`#perf`）。
 
-```bash
-.venv/bin/python tools/tb_export.py --watch &        # 日志→看板数据，每30秒增量刷新
-.venv/bin/tensorboard --logdir runs/tb --port 6006   # 浏览器打开 http://127.0.0.1:6006
-```
+---
 
-  曲线分组：`winrate/*`（对局胜率）、`eval/*`（vs random/heuristic 评估胜率）、
-  `loss/*`（total/policy_grad/value/entropy）、`game/avg_steps`。
-- `.venv`（Python 3.13 + numpy + gymnasium + torch）已就绪，`gym.make("Bjg-v0")` 可用。
-  pip 请用阿里云镜像。详见 [docs/训练框架指南.md](docs/训练框架指南.md)。
-
-## 文档
+## 文档导航
 
 - [规则规格](docs/规则规格.md)：完整数字化规则、勘误、素材冲突裁定、官方示例回归
-- [架构设计](docs/架构设计.md)：分层、状态机、TCP 协议、进程生命周期、验证体系
-- [训练框架指南](docs/训练框架指南.md)：env 接口、动作/观测编码、本机训练建议
+- [架构设计](docs/架构设计.md)：分层设计、状态机、TCP 协议、进程生命周期、验证体系
+- [训练设计](docs/训练设计.md)：AlphaZero 架构、双核心 C++17 加速、蒸馏、PFSP 与 Elo 联赛详解
+- [训练问题记录](docs/训练问题记录.md)：训练过程中的关键问题排查与修复沉淀
+- [Bot 架构研究](docs/bot_architecture_research.md) & [联赛迭代报告](docs/bot_league_iteration_report.md)：外部规则/搜索 Bot 体系与联赛演进记录
 
-## 实现要点
+---
 
-- 勘误全实现：初始战意 5、第一回合日军强制先手、黄星周边 6 格/2 格结束阶段规则。
+## 规则实现要点
+
+- 勘误全实现：初始战意 5、第一回合日军强制先手、黄星周边 6 格/2 格结束阶段规则、侧翼抵消判定。
 - 进场回合以规则书增援表为权威（棋子角标 3 处冲突已裁定并记录）。
 - 单一拉锯战意轨（1–8）；雨天禁撤退/禁奔袭；畏战；车营炮击可选。
 - 同种子 + 同动作序列 = 逐字节一致重放（RNG 状态入存档）。

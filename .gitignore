@@ -11,6 +11,13 @@ __pycache__/
 venv/
 env/
 
+# ===== 原生编译产物（导入时自动重新编译）=====
+*.dylib
+*.so
+
+# ===== 人类对局记录 =====
+human_games/
+
 # ===== 训练产物 / 模型日志 =====
 # 这些目录存放 checkpoint、tensorboard 事件、评估记录，体积达数十 GB，不入库
 runs/
