@@ -48,6 +48,10 @@ godot/.godot/
 # tools/ 下的截图是地图校准、覆盖层检查的一次性调试产物（约 24MB），不入库
 tools/*.png
 
+# ===== Web 构建产物（发布到 gh-pages 分支）=====
+web/data/
+web/dist/
+
 # ===== 系统文件 =====
 .DS_Store
 Thumbs.db

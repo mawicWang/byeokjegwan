@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0" />
+  <title>碧蹄馆之战 · 1593 AlphaZero 在线对弈</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #14171c;
+      color: #e8ecf1;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    }
+    #topbar {
+      height: 44px;
+      background: linear-gradient(180deg, #21262f 0%, #181c23 100%);
+      border-bottom: 1px solid #303744;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 0 12px;
+      font-size: 13px;
+      white-space: nowrap;
+      overflow-x: auto;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 14px;
+      color: #f3d285;
+      letter-spacing: 0.5px;
+      margin-right: 4px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #2b3240;
+      border: 1px solid #3d475a;
+      border-radius: 6px;
+      padding: 3px 8px;
+      color: #dce4f0;
+      font-size: 12px;
+    }
+    .badge strong { color: #7ee787; }
+    .ctl {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: #b8c2d1;
+    }
+    .ctl select {
+      background: #262c36;
+      color: #f0f4fa;
+      border: 1px solid #3c4657;
+      border-radius: 5px;
+      padding: 3px 6px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    #ai-status {
+      margin-left: auto;
+      font-size: 12px;
+      color: #9bb8e8;
+      max-width: 360px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #stage {
+      position: relative;
+      width: 100%;
+      height: calc(100% - 44px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #101318;
+    }
+    #canvas {
+      display: block;
+      max-width: 100%;
+      max-height: 100%;
+      outline: none;
+    }
+    #loader {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: rgba(16, 19, 24, 0.96);
+      z-index: 20;
+    }
+    #loader-title { font-size: 18px; color: #f3d285; font-weight: 600; }
+    #loader-sub { font-size: 13px; color: #aab4c4; }
+    #progress-wrap {
+      width: 280px;
+      height: 8px;
+      border-radius: 4px;
+      background: #262c36;
+      overflow: hidden;
+      border: 1px solid #394252;
+    }
+    #progress-bar {
+      width: 0%;
+      height: 100%;
+      background: linear-gradient(90deg, #d69e2e, #f6e05e);
+      transition: width 0.15s ease;
+    }
+    #error-box {
+      display: none;
+      max-width: 560px;
+      padding: 12px 16px;
+      border-radius: 8px;
+      border: 1px solid #f85149;
+      background: rgba(248, 81, 73, 0.12);
+      color: #ffa198;
+      font-size: 13px;
+      white-space: pre-wrap;
+    }
+  </style>
+  $GODOT_HEAD_INCLUDE
+</head>
+<body>
+  <div id="topbar">
+    <span class="brand">碧蹄馆之战 · 1593</span>
+    <span class="badge" id="model-badge">模型加载中…</span>
+    <label class="ctl">
+      模式
+      <select id="mode-select">
+        <option value="ai_jp" selected>我执明军 vs AI(日军)</option>
+        <option value="ai_ming">我执日军 vs AI(明军)</option>
+        <option value="hotseat">双人本地热座</option>
+      </select>
+    </label>
+    <label class="ctl">
+      AI 强度
+      <select id="sims-select">
+        <option value="1" selected>快棋 · 策略直出</option>
+        <option value="16">标准 · 16 sims</option>
+        <option value="48">进阶 · 48 sims</option>
+        <option value="96">挑战 · 96 sims</option>
+      </select>
+    </label>
+    <span id="ai-status">初始化中…</span>
+  </div>
+
+  <div id="stage">
+    <canvas id="canvas" width="1600" height="1000"></canvas>
+    <div id="loader">
+      <div id="loader-title">正在加载《碧蹄馆之战》</div>
+      <div id="progress-wrap"><div id="progress-bar"></div></div>
+      <div id="loader-sub">正在启动 WASM 规则引擎与 Godot 棋盘…</div>
+      <div id="error-box"></div>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+  <script src="./data/bjg_fast.js"></script>
+  <script src="./bjg_bridge.js"></script>
+  <script src="$GODOT_URL"></script>
+  <script>
+    (function () {
+      const loader = document.getElementById("loader");
+      const loaderSub = document.getElementById("loader-sub");
+      const progressBar = document.getElementById("progress-bar");
+      const errorBox = document.getElementById("error-box");
+      const modelBadge = document.getElementById("model-badge");
+      const aiStatus = document.getElementById("ai-status");
+      const modeSelect = document.getElementById("mode-select");
+      const simsSelect = document.getElementById("sims-select");
+
+      function showError(err) {
+        const msg = String(err && err.stack ? err.stack : err);
+        console.error(msg);
+        errorBox.textContent = msg;
+        errorBox.style.display = "block";
+        loaderSub.textContent = "加载失败";
+      }
+
+      function updateBadge(meta) {
+        if (!meta) return;
+        const elo = Number(meta.elo || 0).toFixed(1);
+        const ci = meta.ci ? ` ±${Number(meta.ci).toFixed(0)}` : "";
+        const g = meta.games ? ` · ${meta.games}局` : "";
+        modelBadge.innerHTML = `Elo #1: <strong>${meta.name}</strong> (${elo}${ci}${g})`;
+      }
+
+      // Wire UI controls to bridge
+      modeSelect.addEventListener("change", () => {
+        if (window.BJGBridge) window.BJGBridge.setMode(modeSelect.value);
+      });
+      simsSelect.addEventListener("change", () => {
+        if (window.BJGBridge) window.BJGBridge.setAiSims(simsSelect.value);
+      });
+
+      if (window.BJGBridge) {
+        window.BJGBridge.onStatusChange = (b) => {
+          aiStatus.textContent = b.statusText || "";
+          if (b.modelMeta) updateBadge(b.modelMeta);
+        };
+      }
+
+      // Start WASM + model metadata loading immediately in parallel with Godot
+      const bridgeReady = window.BJGBridge
+        ? window.BJGBridge.init().then(() => {
+            updateBadge(window.BJGBridge.modelMeta);
+          })
+        : Promise.reject(new Error("BJGBridge missing"));
+
+      const GODOT_CONFIG = $GODOT_CONFIG;
+      const engine = new Engine(GODOT_CONFIG);
+
+      function fitCanvas() {
+        const stage = document.getElementById("stage");
+        const canvas = document.getElementById("canvas");
+        const targetRatio = 1600 / 1000;
+        const w = stage.clientWidth;
+        const h = stage.clientHeight;
+        let cw = w;
+        let ch = Math.floor(w / targetRatio);
+        if (ch > h) {
+          ch = h;
+          cw = Math.floor(h * targetRatio);
+        }
+        canvas.style.width = cw + "px";
+        canvas.style.height = ch + "px";
+        // Ensure crisp backing-store resolution on both standard and HiDPI displays
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const bw = Math.max(1600, Math.round(cw * dpr));
+        const bh = Math.max(1000, Math.round(ch * dpr));
+        if (canvas.width !== bw || canvas.height !== bh) {
+          canvas.width = bw;
+          canvas.height = bh;
+        }
+      }
+      window.addEventListener("resize", fitCanvas);
+      fitCanvas();
+
+      Promise.all([
+        bridgeReady,
+        engine.startGame({
+          canvas: document.getElementById("canvas"),
+          onProgress: function (current, total) {
+            if (total > 0) {
+              const pct = Math.min(100, Math.round((current / total) * 100));
+              progressBar.style.width = pct + "%";
+              loaderSub.textContent = `加载棋盘资源 ${pct}%`;
+            } else {
+              loaderSub.textContent = "正在启动引擎…";
+            }
+          },
+        }),
+      ])
+        .then(() => {
+          loader.style.display = "none";
+          fitCanvas();
+        })
+        .catch(showError);
+    })();
+  </script>
+</body>
+</html>

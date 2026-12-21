@@ -10,6 +10,7 @@ const PY_CANDIDATES := [
 const MAP_PATH := "res://assets/map.jpg"
 const COUNTER_DIR := "res://assets/counters/"
 
+var web_mode := false
 var peer := StreamPeerTCP.new()
 var pid := -1
 var port := 0
@@ -274,6 +275,12 @@ func _build_ui() -> void:
 
 
 func _start_server() -> void:
+	web_mode = OS.has_feature("web")
+	if web_mode:
+		connected = true
+		status_text = "正在加载 Web 规则引擎与 AI…"
+		_send({"cmd": "hello", "seed": randi() % 100000})
+		return
 	var probe := TCPServer.new()
 	probe.listen(0, "127.0.0.1")
 	port = probe.get_local_port()
@@ -302,6 +309,26 @@ func _process(_delta: float) -> void:
 		# headless 下 SceneTree.quit() 偶发不退出主循环：断言已全部通过，
 		# 强制结束进程（日志全 OK 即视为通过）
 		OS.kill(OS.get_process_id())
+		return
+	if web_mode:
+		var bridge = JavaScriptBridge.get_interface("BJGBridge")
+		if bridge != null:
+			var raw = JavaScriptBridge.eval("window.BJGBridge ? JSON.stringify(window.BJGBridge.pollResponses()) : '[]'")
+			if typeof(raw) == TYPE_STRING and raw != "[]":
+				var arr = JSON.parse_string(raw)
+				if typeof(arr) == TYPE_ARRAY:
+					for line in arr:
+						if typeof(line) == TYPE_STRING and line != "":
+							_on_message(JSON.parse_string(line))
+			var st = JavaScriptBridge.eval("window.BJGBridge ? window.BJGBridge.statusText : ''")
+			if typeof(st) == TYPE_STRING and st != "":
+				status_text = st
+		if flash_text != "" and Time.get_ticks_msec() / 1000.0 > flash_until:
+			flash_text = ""
+			_update_prompt()
+		queue_redraw()
+		if overlay_node:
+			overlay_node.queue_redraw()
 		return
 	peer.poll()
 	if not connected:
@@ -360,6 +387,11 @@ func _process(_delta: float) -> void:
 
 
 func _send(req: Dictionary) -> void:
+	if web_mode:
+		var bridge = JavaScriptBridge.get_interface("BJGBridge")
+		if bridge != null:
+			bridge.request(JSON.stringify(req))
+		return
 	if connected:
 		peer.put_data((JSON.stringify(req) + "\n").to_utf8_buffer())
 
@@ -2226,6 +2258,8 @@ func _on_load() -> void:
 
 
 func _notification(what: int) -> void:
+	if web_mode:
+		return
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_PREDELETE:
 		if connected:
 			_send({"cmd": "quit"})
