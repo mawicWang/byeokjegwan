@@ -119,7 +119,8 @@ class GumbelSHMCTSBot(BaseBjgBot):
             return 1.0, PROVEN_JP_WIN
         if raw <= -9999.0:
             return -1.0, PROVEN_MING_WIN
-        return math.tanh(raw / 105.0), PROVEN_NONE
+        v = raw / 450.0
+        return (0.98 if v > 0.98 else (-0.98 if v < -0.98 else v)), PROVEN_NONE
 
     def _expand(self, node: _SHNode, state) -> None:
         node.expanded = True

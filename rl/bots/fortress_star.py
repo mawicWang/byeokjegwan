@@ -25,6 +25,7 @@ from rl.bots._common import (
 )
 
 BOT_NAME = "FortressStar"
+BOT_DESC = "【v1基准·阵地控场】死守黄星 7 格与小丸山/望客岘制高点、侧翼牵制卡位与士气消耗，1-ply 精确期望校验。"
 
 _EVAL_WEIGHTS = {
     "morale": 1.45,

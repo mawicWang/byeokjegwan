@@ -75,11 +75,12 @@ def eval_tempo_fear(gm, pov_side: str) -> float:
         delta = -1 if ming_star7 else (1 if not ming_star2 else 0)
         next_morale = s.morale + delta
 
-        # 4 <-> 5 Initiative flip line: <=4 JP acts first next turn; >=5 MING acts first!
-        if next_morale <= 4:
-            bonus_jp += 11.0
-        else:
-            bonus_jp -= 11.0
+        # 4 <-> 5 Initiative flip line: gentle tempo tiebreaker on T1-T6 (never worth losing morale!)
+        if s.turn <= 6:
+            if next_morale <= 4:
+                bonus_jp += 3.5
+            else:
+                bonus_jp -= 3.5
 
         # Next-turn fear trap projection
         if next_morale in (2, 3):
@@ -88,10 +89,9 @@ def eval_tempo_fear(gm, pov_side: str) -> float:
                 if u.side == JP and u.status != DEAD and u.spec.get("fear") == next_morale
                 and u.spec["entry"] <= s.turn + 1
             )
-            bonus_jp -= next_feared * 11.5
+            bonus_jp -= next_feared * 10.0
 
-    # 3. Activation Tempo: having more unactivated key/strong units left late in the turn
-    # lets you react last to secure or clear the Yellow Star!
+    # 3. Activation Tempo: having more unactivated units left late in the turn
     jp_rem = sum(
         1 for u in s.units.values()
         if u.side == JP and u.status == ONBOARD and not u.activated and not gm._fear(u)
@@ -100,31 +100,13 @@ def eval_tempo_fear(gm, pov_side: str) -> float:
         1 for u in s.units.values()
         if u.side == MING and u.status == ONBOARD and not u.activated
     )
-    bonus_jp += (jp_rem - mg_rem) * 3.8
+    bonus_jp += (jp_rem - mg_rem) * 3.0
 
     return base + (bonus_jp if pov_side == JP else -bonus_jp)
 
 
 def score_actions_tempo(gm, side: str, legal: list[Action]):
-    scored = score_actions_v2(gm, side, legal, _ACT_W)
-    s = gm.state
-    # Slight boost to peripheral wait-stalling when enemy still has multiple unactivated threats
-    enemy = MING if side == JP else JP
-    enemy_unact = sum(
-        1 for u in s.units.values()
-        if u.side == enemy and u.status == ONBOARD and not u.activated and not gm._fear(u)
-    )
-    if enemy_unact >= 2:
-        out = []
-        for sc, a in scored:
-            if a.kind == "wait":
-                u = s.units[a.unit]
-                if u.status == ONBOARD and H.distance(u.cell, STAR) >= 2:
-                    sc += 4.5
-            out.append((sc, a))
-        out.sort(key=lambda t: t[0], reverse=True)
-        return out
-    return scored
+    return score_actions_v2(gm, side, legal, _ACT_W)
 
 
 class TempoFearMasterBot(BaseBjgBot):
@@ -137,7 +119,7 @@ class TempoFearMasterBot(BaseBjgBot):
             pov_player=self._player_id,
             eval_raw_fn=eval_tempo_fear,
             score_actions_fn=score_actions_tempo,
-            scale=125.0,
+            scale=450.0,
             k_root=12,
             k_inner=5,
             k_deep=4,

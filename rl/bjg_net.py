@@ -64,13 +64,12 @@ class HexConv(nn.Module):
         self.bias = nn.Parameter(torch.zeros(cout))
 
     def forward(self, x, gather):
-        # x: [B, C, 54]; gather: [7, 54]
-        # M6：7 方向合并为单次 einsum（linears 保留以兼容检查点键名）
-        xf = x.transpose(1, 2)                      # [B, 54, C]
-        xg = xf[:, gather, :]                       # [B, 7, 54, C]
-        W = torch.stack([l.weight for l in self.linears])   # [7, cout, C]
-        out = torch.einsum("bdnc,doc->bno", xg, W) + self.bias
-        return out.transpose(1, 2)                  # [B, cout, 54]
+        # x: [B, C, 48]; gather: [7, 48]
+        # 7 方向合并为单次原生 F.linear GEMM（linears 保留以 100% 兼容已有检查点键名）
+        B, C, N = x.shape
+        xg = x.transpose(1, 2)[:, gather, :].permute(0, 2, 1, 3).reshape(B, N, 7 * C)
+        W = torch.cat([l.weight for l in self.linears], dim=1)
+        return F.linear(xg, W, self.bias).transpose(1, 2)
 
 
 class HexResBlock(nn.Module):
@@ -144,6 +143,20 @@ class BjgNet(nn.Module):
         logits = self.policy(torch.cat([p_feat, g], dim=-1))
         value = self.value(torch.cat([v_feat, g], dim=-1)).squeeze(-1)
         return logits, value
+
+    def forward_embed(self, board: torch.Tensor, glob: torch.Tensor):
+        """推理专用快速前向：跳过 [B,128]->[B,20879] 稠密投影，只返回 (p_embed [B,128], value [B])。"""
+        B = board.shape[0]
+        x = board.reshape(B, N_PLANES, -1)
+        g = self.g_mlp(glob)
+        x = F.relu(self.stem_norm(self.stem(x, self.gather)))
+        for blk in self.blocks:
+            x = blk(x, g, self.gather)
+        p_feat = F.relu(self.p_norm(self.p_conv(x))).reshape(B, -1)
+        v_feat = F.relu(self.v_norm(self.v_conv(x))).reshape(B, -1)
+        p_emb = self.policy[2](self.policy[1](self.policy[0](torch.cat([p_feat, g], dim=-1))))
+        value = self.value(torch.cat([v_feat, g], dim=-1)).squeeze(-1)
+        return p_emb, value
 
     @torch.inference_mode()
     def infer(self, obs: np.ndarray, legal_ids: list[int]):

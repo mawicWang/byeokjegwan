@@ -121,13 +121,22 @@ def dedup_actions(gm, legal: list[Action]) -> list[Action]:
 
 # ---------------- 3. Bounded Normalization & Risk Aggregation ----------------
 
-def norm_eval(raw: float, scale: float = 120.0) -> float:
-    """Map raw eval to strict [-1.0, +1.0] for Star1/Star2 bounds."""
+def norm_eval(raw: float, scale: float = 450.0) -> float:
+    """Linearly map raw eval to [-0.98, +0.98] (terminals = +-1.0).
+
+    Strictly linear across [-440, +440] to avoid Jensen's inequality bias on
+    stochastic combat chance nodes while preserving exact [-1, +1] Star1 bounds.
+    """
     if raw >= 9000.0:
         return 1.0
     if raw <= -9000.0:
         return -1.0
-    return math.tanh(raw / scale)
+    v = raw / scale
+    if v > 0.98:
+        return 0.98
+    if v < -0.98:
+        return -0.98
+    return v
 
 
 def risk_aggregate(outcomes: list[tuple[float, float]], gamma: float) -> float:
@@ -170,7 +179,7 @@ class Star2SearchEngine:
         pov_player: int,
         eval_raw_fn: Callable,
         score_actions_fn: Callable,
-        scale: float = 120.0,
+        scale: float = 450.0,
         k_root: int = 14,
         k_inner: int = 6,
         k_deep: int = 4,
@@ -189,6 +198,8 @@ class Star2SearchEngine:
         self.risk_gamma = risk_gamma
 
         self.tt: dict[tuple, tuple[int, float, int, int | None]] = {}
+        self.killers: dict[int, list[int]] = {}
+        self.history: dict[tuple, int] = {}
         self.nodes = 0
         self.deadline = 0.0
 
@@ -221,9 +232,18 @@ class Star2SearchEngine:
         if q_depth <= 0 or not self.quiesce:
             return stand_pat
 
-        # Only extend if an attack targets a DISRUPTED key general (high decapitation risk)
+        # Fast O(1) pre-check: only call legal_action_objects() if a key general is actually disrupted!
         gm = state.engine
         s = gm.state
+        has_disrupted_gen = False
+        for gid in KEY_GENERALS:
+            gu = s.units[gid]
+            if gu.status == ONBOARD and gu.face == DISRUPTED:
+                has_disrupted_gen = True
+                break
+        if not has_disrupted_gen:
+            return stand_pat
+
         cur = state.current_player()
         maximizing = (cur == self.pov_player)
 
@@ -430,16 +450,20 @@ class Star2SearchEngine:
         k = self.k_inner if depth >= 2 else self.k_deep
         cands = select_diverse_candidates(scored, k, max_per_unit=2)
 
-        # Move ordering: put TT Hash Move first if present
-        ordered: list[Action] = []
-        if tt_move is not None:
-            for _, a in cands:
-                if action_id(a) == tt_move:
-                    ordered.append(a)
-                    break
-        for _, a in cands:
-            if tt_move is None or action_id(a) != tt_move:
-                ordered.append(a)
+        # Move ordering: TT Hash Move -> Killer Moves -> History + Tactical Score
+        k_list = self.killers.get(depth, ())
+        def _ord_key(item):
+            sc, a = item
+            aid = action_id(a)
+            if tt_move is not None and aid == tt_move:
+                return 1e9
+            if aid in k_list:
+                return 1e6 + sc
+            dst = a.path[-1] if a.path else a.cell
+            hist = self.history.get((cur, a.unit, a.target or dst), 0)
+            return sc + min(hist * 0.25, 25.0)
+
+        ordered = [a for _, a in sorted(cands, key=_ord_key, reverse=True)]
 
         orig_alpha = alpha
         orig_beta = beta
@@ -459,6 +483,15 @@ class Star2SearchEngine:
                 if best > alpha:
                     alpha = best
                 if alpha >= beta:
+                    # Record killer & history on beta cutoff
+                    kl = self.killers.setdefault(depth, [])
+                    if aid not in kl:
+                        kl.insert(0, aid)
+                        if len(kl) > 2:
+                            kl.pop()
+                    dst = a.path[-1] if a.path else a.cell
+                    hk = (cur, a.unit, a.target or dst)
+                    self.history[hk] = self.history.get(hk, 0) + depth * depth
                     break
             else:
                 if v < best:
@@ -467,6 +500,14 @@ class Star2SearchEngine:
                 if best < beta:
                     beta = best
                 if alpha >= beta:
+                    kl = self.killers.setdefault(depth, [])
+                    if aid not in kl:
+                        kl.insert(0, aid)
+                        if len(kl) > 2:
+                            kl.pop()
+                    dst = a.path[-1] if a.path else a.cell
+                    hk = (cur, a.unit, a.target or dst)
+                    self.history[hk] = self.history.get(hk, 0) + depth * depth
                     break
 
         # Store in TT using original [orig_alpha, orig_beta] bounds
@@ -502,20 +543,39 @@ class Star2SearchEngine:
         if len(legal) == 1:
             return legal[0], 0.0, 0
 
-        # Non-ACT micro-phases: evaluate ALL legal options directly
+        # Non-ACT micro-phases: fast exact depth=0 first (never times out on legal[0]=eliminate!),
+        # then optionally refine with depth=1 if time permits.
         if gm.state.phase != PH_ACT:
-            best_a = legal[0]
-            best_v = -2.0
-            try:
-                for a in legal:
-                    nxt = state.clone()
-                    nxt.apply_action(action_id(a))
-                    v = self._search(nxt, min(2, max_depth), best_v - 1e-4, 1.0)
-                    if v > best_v:
-                        best_v = v
-                        best_a = a
-            except _SearchTimeout:
-                pass
+            # Stage 1: depth=0 exact resolution on ALL legal options (<3ms total)
+            scored_micro: list[tuple[float, Action]] = []
+            saved_dl = self.deadline
+            self.deadline = t0 + 5.0  # never abort depth=0 micro-phase check
+            for a in legal:
+                nxt = state.clone()
+                nxt.apply_action(action_id(a))
+                v0 = self._search(nxt, 0, -1.0, 1.0)
+                scored_micro.append((v0, a))
+            self.deadline = saved_dl
+            scored_micro.sort(key=lambda t: t[0], reverse=True)
+            best_v, best_a = scored_micro[0]
+
+            # Stage 2: refine top non-losing choices with depth=1 if budget permits
+            if max_depth >= 1 and len(scored_micro) <= 5 and time.perf_counter() < self.deadline:
+                try:
+                    c_best_v = -2.0
+                    c_best_a = best_a
+                    for v0, a in scored_micro:
+                        if v0 <= -0.999:
+                            continue  # never reconsider immediate suicide (e.g., eliminate key general)
+                        nxt = state.clone()
+                        nxt.apply_action(action_id(a))
+                        v1 = self._search(nxt, 1, c_best_v - 1e-4, 1.0)
+                        if v1 > c_best_v:
+                            c_best_v = v1
+                            c_best_a = a
+                    best_v, best_a = c_best_v, c_best_a
+                except _SearchTimeout:
+                    pass
             return best_a, best_v, 1
 
         scored = self.score_actions_fn(gm, self.pov_side, legal)

@@ -115,3 +115,29 @@ def test_net_and_masked_cross_entropy():
     # setup 只有 2 个合法动作：初始 masked ploss 应接近 ln(2)≈0.69，绝不应是 ln(N_ACTIONS)≈9.5！
     assert losses1["ploss"] < 2.0, f"unmasked ploss detected: {losses1['ploss']}"
     assert losses2["ploss"] < 0.05, f"ploss failed to converge: {losses2['ploss']}"
+
+
+def test_common_unified_utilities(tmp_path):
+    from rl.common import (
+        REASON_CN, REASON_CN_LONG, atomic_json_save, atomic_torch_save,
+        cpu_state_dict, load_bot_factory, pick_device, scan_bot_plugins,
+    )
+    assert set(REASON_CN.keys()) == set(REASON_CN_LONG.keys())
+    dev = pick_device("auto")
+    assert dev.type in ("mps", "cpu")
+    net = BjgNet(ch=16, n_blocks=1, gdim=32, policy_rank=32).to(dev)
+    sd = cpu_state_dict(net)
+    assert all(v.device.type == "cpu" for v in sd.values())
+
+    jp = tmp_path / "sub" / "a.json"
+    atomic_json_save({"ok": 1}, jp)
+    assert jp.exists() and '"ok": 1' in jp.read_text()
+
+    tp = tmp_path / "sub" / "w.pt"
+    atomic_torch_save({"net": sd}, tp)
+    assert "net" in torch.load(tp, map_location="cpu", weights_only=False)
+
+    plugins = scan_bot_plugins()
+    assert len(plugins) >= 1
+    fac = load_bot_factory(plugins[0]["path"])
+    assert callable(fac)

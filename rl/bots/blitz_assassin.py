@@ -24,6 +24,7 @@ from rl.bots._common import (
 )
 
 BOT_NAME = "BlitzAssassin"
+BOT_DESC = "【v1基准·激进斩首】专打侧翼围杀、堵散乱退路、雨天强杀与斩首敌方主将，1-ply 精确期望校验。"
 
 _EVAL_WEIGHTS = {
     "morale": 1.15,

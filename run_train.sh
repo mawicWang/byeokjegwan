@@ -12,18 +12,26 @@ mkdir -p "$RUNDIR"
 
 ARGS=(
   --iters 1000
-  --games-per-iter 8
+  --games-per-iter 128
   --sims 128
+  --fast-sims 48
+  --fast-prob 0.65
   --eval-sims 128
-  --steps-per-iter 32
+  --steps-per-iter 128
   --batch 128
-  --lr 5e-4
+  --lr 1e-4
+  --train-device auto
+  --batched-mps
+  --batch-games 32
   --opp-prob 0.35
+  --pfsp
   --buffer 60000
-  --eval-every 20
+  --min-buffer 8000
+  --eval-every 15
   --eval-games 20
-  --checkpoint-every 10
-  --workers 8
+  --checkpoint-every 3
+  --snapshot-every 3
+  --workers 4
   --out "$RUNDIR"
   "$@"
 )

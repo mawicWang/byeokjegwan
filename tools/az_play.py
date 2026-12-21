@@ -26,7 +26,7 @@ import torch                                         # noqa: E402
 from rl.bjg_env import ACTIONS                       # noqa: E402
 from rl.bjg_net import BjgNet                        # noqa: E402
 from rl.bjg_spiel import load_game                   # noqa: E402
-from rl.az_train import AZBot                        # noqa: E402
+from rl.az_batched import FastAZBot                   # noqa: E402
 
 
 class Client:
@@ -92,8 +92,8 @@ def main():
 
     game = load_game()
     rng = np.random.RandomState()
-    bots = {pid: AZBot(game, pid, net, rng, sims=max(a.sims, 1),
-                       temperature=a.temp)
+    bots = {pid: FastAZBot(pid, net, seed=int(rng.randint(1 << 30)),
+                           sims=max(a.sims, 1), vl_batch=8)
             for pid in (0, 1)}
 
     cli = Client(a.port)
@@ -107,8 +107,8 @@ def main():
             try:
                 net, it = load_net(a.ckpt, a.ch, a.blocks)
                 # 重建机器人：评估器与 LRU 缓存都绑定旧网络，必须整体换新
-                bots = {pid: AZBot(game, pid, net, rng, sims=max(a.sims, 1),
-                                   temperature=a.temp)
+                bots = {pid: FastAZBot(pid, net, seed=int(rng.randint(1 << 30)),
+                                       sims=max(a.sims, 1), vl_batch=8)
                         for pid in (0, 1)}
                 print(f"—— 第 {gi} 局（重载 iter={it}）——", flush=True)
             except Exception as e:

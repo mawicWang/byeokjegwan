@@ -22,6 +22,7 @@ from rl.bots._common import (
 from rl.bots._v2_eval import eval_state_v2, score_actions_v2
 
 BOT_NAME = "BlitzAssassin_v2"
+BOT_DESC = "【v2升级·手术刀斩首】激进斩首/封堵退路/雨天强杀 + v2 黄星牵制评估 + Top-4 的 2-ply 主将防反杀校验。"
 
 _V2_EVAL_W = {
     "morale": 1.35,

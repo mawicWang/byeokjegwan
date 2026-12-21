@@ -21,6 +21,7 @@ from rl.bots._common import (
 from rl.bots._v2_eval import eval_state_v2, score_actions_v2
 
 BOT_NAME = "FortressStar_v2"
+BOT_DESC = "【v2升级·黄星堡垒】强化明军 T4~8 黄星 7 格压迫与日军畏战打压 + Top-4 轻量 2-ply 反击校验。"
 
 _V2_EVAL_W = {
     "morale": 1.55,

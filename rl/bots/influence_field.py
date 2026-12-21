@@ -175,7 +175,7 @@ class InfluenceFieldAIBot(BaseBjgBot):
             pov_player=self._player_id,
             eval_raw_fn=eval_influence,
             score_actions_fn=lambda gm, side, legal: score_actions_v2(gm, side, legal, _ACT_W),
-            scale=130.0,
+            scale=450.0,
             k_root=11,
             k_inner=5,
             k_deep=4,

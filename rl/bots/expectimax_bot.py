@@ -22,6 +22,7 @@ from rl.bots._common import (
 )
 
 BOT_NAME = "Expectimax2Ply"
+BOT_DESC = "【v1基准·期望搜索】1~2-ply 迭代深化精确机会节点期望搜索（含微阶段完备展开），零神经网络。"
 
 _EVAL_WEIGHTS = {
     "morale": 1.15,

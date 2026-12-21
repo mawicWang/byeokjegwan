@@ -22,6 +22,7 @@ from rl.bots._common import (
 from rl.bots._v2_eval import eval_state_v2, score_actions_v2
 
 BOT_NAME = "TacticalMCTS_v2"
+BOT_DESC = "【v2升级·精确叶估MCTS】零 Rollout 精确机会叶估 + 父节点 FPU + 根部全候选热启动的 PUCT-MCTS。"
 
 _V2_EVAL_W = {
     "morale": 1.45,

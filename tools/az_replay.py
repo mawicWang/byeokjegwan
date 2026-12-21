@@ -28,15 +28,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "core"))
 
 from rl.bjg_spiel import load_game  # noqa: E402
-
-_REASON_CN = {
-    "morale_below_1": "日军战意跌破1",
-    "morale_above_8": "日军战意超过8",
-    "takakage_dead": "小早川隆景阵亡",
-    "ukita_dead": "宇喜多秀家阵亡",
-    "lirusong_dead": "李如松阵亡",
-    "turn8_track": "第8回合战意轨结算",
-}
+from rl.common import REASON_CN_LONG as _REASON_CN  # noqa: E402
 
 
 class Client:
@@ -93,7 +85,12 @@ def _sides_label(rec: dict, it: int) -> tuple[str, str, bool]:
     ret_jp = rec["returns"][0]
     if opp == "self":
         return f"AI(iter{it})", f"AI(iter{it})", True
-    opp_name = "启发式" if opp == "heuristic" else "随机"
+    if opp in ("heuristic", "StrongHeuristic"):
+        opp_name = "强启发式"
+    elif opp == "random":
+        opp_name = "随机"
+    else:
+        opp_name = str(opp)
     opp_side = rec.get("opp_side")
     if opp_side == "JP":
         return opp_name, f"AI(iter{it})", (ret_jp < 0)

@@ -21,6 +21,7 @@ from rl.bots._common import (
 from rl.bots._v2_eval import eval_state_v2, score_actions_v2
 
 BOT_NAME = "Expectimax2Ply_v2"
+BOT_DESC = "【v2升级·阵地期望树】融合侧翼牵制/制高点凝聚/T8 精确战意投影的 2-ply 期望搜索 + 确定性 Alpha 剪枝。"
 
 _V2_EVAL_W = {
     "morale": 1.45,

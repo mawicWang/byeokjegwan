@@ -22,6 +22,7 @@ from rl.bots._common import (
 )
 
 BOT_NAME = "TacticalMCTS"
+BOT_DESC = "【v1基准·PUCT-MCTS】纯启发式 PUCT 蒙特卡洛树搜索 + 短程战术 Rollout，零神经网络。"
 
 _EVAL_WEIGHTS = {
     "morale": 1.15,

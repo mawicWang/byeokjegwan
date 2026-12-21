@@ -36,30 +36,32 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "core"))
 
-from rl.az_train import AZBot  # noqa: E402
+from rl.az_batched import FastAZBot  # noqa: E402
 from rl.bjg_net import BjgNet  # noqa: E402
 from rl.bjg_spiel import BjgHeuristicBot, BjgRandomBot, load_game  # noqa: E402
+from rl.common import (  # noqa: E402
+    REASON_CN as _REASON_CN,
+    atomic_json_save, atomic_torch_save, load_bot_factory, scan_bot_plugins,
+)
 
 ANCHOR_RANDOM = "Random"
 ANCHOR_HEUR = "StrongHeuristic"
-ANCHORS = {ANCHOR_RANDOM, ANCHOR_HEUR}
-
-_REASON_CN = {
-    "morale_below_1": "战意<1",
-    "morale_above_8": "战意>8",
-    "takakage_dead": "隆景阵亡",
-    "ukita_dead": "宇喜多阵亡",
-    "lirusong_dead": "李如松阵亡",
-    "turn8_track": "T8战意轨",
-}
+ANCHORS = {ANCHOR_HEUR}
 
 
 # ---------------- Bradley-Terry Elo 估计 ----------------
+_ELO_CACHE: dict[tuple, tuple[dict[str, float], dict[str, float]]] = {}
+
+
 def fit_elo(players: list[str], matches: list[dict]) -> tuple[dict[str, float], dict[str, float]]:
     """正则化 Bradley-Terry MLE 拟合所有选手的 Elo 与约 95% 置信半径。
-    锚定 StrongHeuristic = 1000（若无则居中 1000）。"""
+    锚定 StrongHeuristic = 1000（若无则居中 1000）。带轻量缓存避免高频 API 重复计算。"""
     if not players:
         return {}, {}
+    cache_key = (tuple(players), len(matches))
+    cached = _ELO_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     idx = {p: i for i, p in enumerate(players)}
     n = len(players)
     # 统计两两胜负矩阵（带 0.15 虚拟先验平局防止 100%/0% 胜率发散）
@@ -118,6 +120,9 @@ def fit_elo(players: list[str], matches: list[dict]) -> tuple[dict[str, float], 
         cis[p] = round(1.96 * se, 1)
 
     elos = {p: round(float(elos_arr[i]), 1) for i, p in enumerate(players)}
+    if len(_ELO_CACHE) > 8:
+        _ELO_CACHE.clear()
+    _ELO_CACHE[cache_key] = (elos, cis)
     return elos, cis
 
 
@@ -154,44 +159,29 @@ def _worker_get_net(name: str, snap_path: str) -> BjgNet:
     return net
 
 
-def _worker_get_plugin_factory(bot_file: str):
-    p = Path(bot_file)
-    mtime = p.stat().st_mtime
-    cached = _W_BOT_FACTORIES.get(bot_file)
-    if cached is not None and cached[0] == mtime:
-        return cached[1]
-    import importlib.util
-    mod_name = f"bjg_wbot_{p.stem}"
-    spec = importlib.util.spec_from_file_location(mod_name, p)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    factory = getattr(mod, "make_bot")
-    _W_BOT_FACTORIES[bot_file] = (mtime, factory)
-    return factory
-
-
 def _worker_make_bot(name: str, player_id: int, seed: int,
-                     snap_path: str | None, bot_file: str | None):
+                     snap_path: str | None, bot_file: str | None,
+                     sims_override: int | None = None):
     if name == ANCHOR_RANDOM:
         return BjgRandomBot(player_id, rng=np.random.RandomState(seed))
     if name == ANCHOR_HEUR:
         return BjgHeuristicBot(player_id, seed=seed)
     if bot_file:
-        factory = _worker_get_plugin_factory(bot_file)
+        factory = load_bot_factory(bot_file)
         return factory(player_id, seed)
     net = _worker_get_net(name, snap_path)
-    return AZBot(_W_GAME, player_id, net, np.random.RandomState(seed),
-                 sims=_W_CFG["sims"], uct_c=1.5, dirichlet=None, temperature=1e-6)
+    sims = sims_override if sims_override is not None else _W_CFG["sims"]
+    return FastAZBot(player_id, net, seed=seed, sims=sims, uct_c=1.5, vl_batch=8)
 
 
 def _worker_play_single(jp_name: str, ming_name: str,
-                        jp_snap: str | None, jp_bot: str | None,
-                        mg_snap: str | None, mg_bot: str | None,
+                        jp_snap: str | None, jp_bot: str | None, jp_sims: int | None,
+                        mg_snap: str | None, mg_bot: str | None, mg_sims: int | None,
                         season: int, seed: int) -> dict:
     rng = np.random.RandomState(seed)
     t0 = time.perf_counter()
-    b_jp = _worker_make_bot(jp_name, 0, int(rng.randint(1 << 30)), jp_snap, jp_bot)
-    b_mg = _worker_make_bot(ming_name, 1, int(rng.randint(1 << 30)), mg_snap, mg_bot)
+    b_jp = _worker_make_bot(jp_name, 0, int(rng.randint(1 << 30)), jp_snap, jp_bot, jp_sims)
+    b_mg = _worker_make_bot(ming_name, 1, int(rng.randint(1 << 30)), mg_snap, mg_bot, mg_sims)
     bots = [b_jp, b_mg]
     st = _W_GAME.new_initial_state()
     steps = 0
@@ -239,7 +229,7 @@ def _worker_play_single(jp_name: str, ming_name: str,
 class LeagueEngine:
     def __init__(self, run_dir: Path, sims: int = 48, max_roster: int = 32,
                  snapshot_every: int = 20, ch: int = 64, blocks: int = 4,
-                 workers: int = 3):
+                 workers: int = 3, deep_sims: int = 192, deep_every: int = 9):
         self.run_dir = run_dir
         self.snap_dir = run_dir / "snapshots"
         self.snap_dir.mkdir(parents=True, exist_ok=True)
@@ -249,6 +239,8 @@ class LeagueEngine:
         self.state_path = self.league_dir / "league_state.json"
 
         self.sims = sims
+        self.deep_sims = deep_sims
+        self.deep_every = max(1, int(deep_every))
         self.max_roster = max_roster
         self.snapshot_every = snapshot_every
         self.ch = ch
@@ -260,11 +252,12 @@ class LeagueEngine:
         self.py_rng = random.Random()
         self.lock = threading.Lock()
 
-        self.active: list[str] = [ANCHOR_RANDOM, ANCHOR_HEUR]
+        self.active: list[str] = [ANCHOR_HEUR]
         self.relegated: list[dict] = []
         self.seasons: list[dict] = []
         self.season: int = 1
         self.snap_paths: dict[str, Path] = {}
+        self.player_sims: dict[str, int] = {}  # 深搜选手自定义 sims（如 iter_0171_s192 -> 192）
         self.plugin_bots: dict[str, Any] = {}  # name -> make_bot(player_id, seed)
         self.plugin_files: dict[str, Path] = {}  # name -> Path
         self.plugin_meta: dict[str, dict] = {}  # name -> {file, desc, summary}
@@ -281,14 +274,19 @@ class LeagueEngine:
             try:
                 d = json.loads(self.state_path.read_text())
                 self.season = int(d.get("season", 1))
-                self.active = list(d.get("active", [ANCHOR_RANDOM, ANCHOR_HEUR]))
+                self.active = list(d.get("active", [ANCHOR_HEUR]))
                 self.relegated = list(d.get("relegated", []))
                 self.seasons = list(d.get("seasons", []))
             except Exception:
                 pass
-        for a in (ANCHOR_RANDOM, ANCHOR_HEUR):
-            if a not in self.active:
-                self.active.insert(0, a)
+        # Random 已退役，不再占活跃席位与定级局数
+        if ANCHOR_RANDOM in self.active:
+            self.active.remove(ANCHOR_RANDOM)
+            if not any(r.get("name") == ANCHOR_RANDOM for r in self.relegated):
+                self.relegated.append({"name": ANCHOR_RANDOM, "season": self.season, "elo": 360.0, "games": 0})
+            self._save_state()
+        if ANCHOR_HEUR not in self.active:
+            self.active.insert(0, ANCHOR_HEUR)
         if self.matches_path.exists():
             with open(self.matches_path) as f:
                 for line in f:
@@ -300,14 +298,12 @@ class LeagueEngine:
                             pass
 
     def _save_state(self) -> None:
-        tmp = str(self.state_path) + ".tmp"
-        Path(tmp).write_text(json.dumps({
+        atomic_json_save({
             "season": self.season,
             "active": self.active,
             "relegated": self.relegated,
             "seasons": self.seasons,
-        }, ensure_ascii=False, indent=2))
-        os.replace(tmp, self.state_path)
+        }, self.state_path)
 
     def _append_match(self, rec: dict) -> None:
         with open(self.matches_path, "a") as f:
@@ -340,52 +336,49 @@ class LeagueEngine:
             except Exception:
                 pass
 
-        # 3. 扫描 snapshots 目录，把新选手加入 active
+        # 3. 扫描 snapshots 目录，把新选手加入 active（含深搜版 iter_XXXX_s192）
         relegated_names = {r["name"] for r in self.relegated}
-        for p in sorted(self.snap_dir.glob("net_iter*.pt")):
+        snaps = sorted(self.snap_dir.glob("net_iter*.pt"))
+        latest_it = -1
+        for p in snaps:
+            m = re.match(r"net_iter(\d+)\.pt$", p.name)
+            if m:
+                latest_it = max(latest_it, int(m.group(1)))
+        for p in snaps:
             m = re.match(r"net_iter(\d+)\.pt$", p.name)
             if not m:
                 continue
-            name = f"iter_{int(m.group(1)):04d}"
+            it = int(m.group(1))
+            name = f"iter_{it:04d}"
             self.snap_paths[name] = p
             if name not in self.active and name not in relegated_names:
                 self.active.append(name)
                 print(f"[league] 新选手入盟: {name} (当前活跃 {len(self.active)}/{self.max_roster})", flush=True)
                 self._save_state()
+            # 深搜版：最新快照、iter_0168 或满足 deep_every 间隔的近期快照（it >= 165）自动生成 _s{deep_sims} 参赛
+            if self.deep_sims > self.sims and it >= 165 and (it % self.deep_every == 0 or it == 168 or it == latest_it):
+                dname = f"iter_{it:04d}_s{self.deep_sims}"
+                self.snap_paths[dname] = p
+                self.player_sims[dname] = self.deep_sims
+                if dname not in self.active and dname not in relegated_names:
+                    self.active.append(dname)
+                    print(f"[league] 深度搜索选手入盟: {dname} (sims={self.deep_sims})", flush=True)
+                    self._save_state()
 
-        # 4. 扫描外部算法选手插件目录 rl/bots/*.py（支持动态热加载新算法选手）
-        bots_dir = ROOT / "rl" / "bots"
-        if bots_dir.exists():
-            import importlib.util
-            for bp in sorted(bots_dir.glob("*.py")):
-                if bp.name.startswith("_"):
-                    continue
-                try:
-                    mod_name = f"bjg_bot_{bp.stem}"
-                    spec = importlib.util.spec_from_file_location(mod_name, bp)
-                    if spec is None or spec.loader is None:
-                        continue
-                    mod = importlib.util.module_from_spec(spec)
-                    spec.loader.exec_module(mod)
-                    bname = getattr(mod, "BOT_NAME", None)
-                    factory = getattr(mod, "make_bot", None)
-                    if not bname or not callable(factory):
-                        continue
-                    self.plugin_bots[bname] = factory
-                    self.plugin_files[bname] = bp
-                    raw_desc = (getattr(mod, "BOT_DESC", None) or (mod.__doc__ or "")).strip()
-                    summary = raw_desc.splitlines()[0].strip() if raw_desc else f"外部算法选手插件（{bp.name}）"
-                    self.plugin_meta[bname] = {
-                        "file": f"rl/bots/{bp.name}",
-                        "summary": summary[:120],
-                        "desc": raw_desc or summary,
-                    }
-                    if bname not in self.active and bname not in relegated_names:
-                        self.active.append(bname)
-                        print(f"[league] 外部算法选手入盟: {bname} ({bp.name})", flush=True)
-                        self._save_state()
-                except Exception as e:
-                    print(f"[league] 加载插件 {bp.name} 失败: {e}", flush=True)
+        # 4. 扫描外部算法选手插件目录 rl/bots/*.py（共用 rl.common.scan_bot_plugins）
+        for info in scan_bot_plugins():
+            bname = info["name"]
+            self.plugin_bots[bname] = info["factory"]
+            self.plugin_files[bname] = info["path"]
+            self.plugin_meta[bname] = {
+                "file": info["rel_file"],
+                "summary": info["summary"],
+                "desc": info["desc"],
+            }
+            if bname not in self.active and bname not in relegated_names:
+                self.active.append(bname)
+                print(f"[league] 外部算法选手入盟: {bname} ({info['path'].name})", flush=True)
+                self._save_state()
 
     def _get_net(self, name: str) -> BjgNet:
         if name in self.net_cache:
@@ -410,8 +403,8 @@ class LeagueEngine:
         if name in self.plugin_bots:
             return self.plugin_bots[name](player_id, seed)
         net = self._get_net(name)
-        return AZBot(self.game, player_id, net, np.random.RandomState(seed),
-                     sims=self.sims, uct_c=1.5, dirichlet=None, temperature=1e-6)
+        sims = self.player_sims.get(name, self.sims)
+        return FastAZBot(player_id, net, seed=seed, sims=sims, uct_c=1.5, vl_batch=8)
 
     def _play_single(self, jp_name: str, ming_name: str) -> dict:
         t0 = time.perf_counter()
@@ -471,14 +464,16 @@ class LeagueEngine:
         if len(self.active) <= self.max_roster:
             return
         cnt = self._game_counts()
+        elos, _ = fit_elo(self.active, self.matches)
         ai_active = [p for p in self.active if p not in ANCHORS]
-        # 确保非保护老选手至少打够 10 局再淘汰
-        ai_sorted_by_iter = sorted(ai_active)
-        protected = set(ANCHORS) | set(ai_sorted_by_iter[-2:])  # 保护最新 2 位新秀
+        nn_active = [p for p in ai_active if self._is_nn(p)]
+        # 保护规则：永久锚点 StrongHeuristic + 最新 2 个 NN 快照 + 历史 Elo 最高的 2 个 NN 快照（保底 >=4 席给 AI）
+        nn_newest = set(sorted(nn_active)[-2:])
+        nn_top = set(sorted(nn_active, key=lambda p: elos.get(p, -9999.0), reverse=True)[:2])
+        protected = set(ANCHORS) | nn_newest | nn_top
         eligible = [p for p in ai_active if p not in protected and cnt.get(p, 0) >= 10]
         if not eligible:
             return
-        elos, _ = fit_elo(self.active, self.matches)
         eligible.sort(key=lambda p: elos.get(p, 1000.0))
         target_drop = max(2, len(self.active) - (self.max_roster - 4))
         to_drop = eligible[:target_drop]
@@ -549,16 +544,16 @@ class LeagueEngine:
         # 跨阵营池：Bot 优先找 AI 快照，AI 快照优先找 Bot
         cross_pool = [p for p in others if (self._is_nn(p) if self._is_bot(a) else self._is_bot(p))]
 
-        # 定级阶段（前 8 局）：StrongHeuristic(2) -> Random(2) -> StrongHeuristic(2) -> 跨类型强手(2)
-        if c_a < 2:
-            return a, ANCHOR_HEUR
+        # 定级阶段（前 8 局）：StrongHeuristic(4) -> 跨类型强手(2) -> 相近 Elo(2)，不再打 Random
         if c_a < 4:
-            return a, ANCHOR_RANDOM
-        if c_a < 6:
             return a, ANCHOR_HEUR
-        if c_a < 8 and cross_pool:
+        if c_a < 6 and cross_pool:
             cross_pool.sort(key=lambda p: (h2h[(a, p)], -elos.get(p, 1000.0)))
             return a, cross_pool[0]
+        if c_a < 8:
+            ea = elos.get(a, 1000.0)
+            others.sort(key=lambda p: (h2h[(a, p)], abs(elos.get(p, 1000.0) - ea)))
+            return a, others[0]
 
         # 常规联赛配对：
         # 30% 补齐零交手/跨类型对局（确保 Bot 和 AI 快照充分交手，Elo 图全连通）
@@ -584,10 +579,11 @@ class LeagueEngine:
         pool.sort(key=lambda p: (h2h[(a, p)], abs(elos.get(p, 1000.0) - ea)))
         return a, self.py_rng.choice(pool[:min(2, len(pool))])
 
-    def _resolve_player_args(self, name: str) -> tuple[str | None, str | None]:
+    def _resolve_player_args(self, name: str) -> tuple[str | None, str | None, int | None]:
         snap = str(self.snap_paths[name]) if name in self.snap_paths else None
         botf = str(self.plugin_files[name]) if name in self.plugin_files else None
-        return snap, botf
+        sims = self.player_sims.get(name)
+        return snap, botf, sims
 
     def run_forever(self) -> None:
         if self.workers <= 1:
@@ -650,13 +646,14 @@ class LeagueEngine:
 
                         jp_name, mg_name = pending_singles.popleft()
                         with self.lock:
-                            jp_snap, jp_bot = self._resolve_player_args(jp_name)
-                            mg_snap, mg_bot = self._resolve_player_args(mg_name)
+                            jp_snap, jp_bot, jp_sims = self._resolve_player_args(jp_name)
+                            mg_snap, mg_bot, mg_sims = self._resolve_player_args(mg_name)
                             cur_season = self.season
                         seed = int(self.rng.randint(1 << 30))
                         fut = ex.submit(
                             _worker_play_single,
-                            jp_name, mg_name, jp_snap, jp_bot, mg_snap, mg_bot, cur_season, seed
+                            jp_name, mg_name, jp_snap, jp_bot, jp_sims,
+                            mg_snap, mg_bot, mg_sims, cur_season, seed
                         )
                         futures[fut] = (jp_name, mg_name)
 
@@ -700,21 +697,23 @@ class LeagueEngine:
         if name in self.plugin_meta:
             pm = self.plugin_meta[name]
             return {"summary": pm["summary"], "desc": pm["desc"], "source": pm["file"]}
-        m = re.match(r"iter_(\d+)$", name)
+        m = re.match(r"iter_(\d+)(?:_s(\d+))?$", name)
         if m:
             it = int(m.group(1))
+            use_sims = int(m.group(2)) if m.group(2) else self.sims
             if it == 0:
                 return {
                     "summary": "热启动起点权重（由旧版 iter=800 无损裁去 pass 动作迁移）",
-                    "desc": f"AlphaZero 空间保留 Hex-ResNet（3.22M 参数），联赛使用 sims={self.sims} MCTS（零温度贪心）。该版本为 runs_az/v2 的 iter 0 热启动基线，用于直观衡量后续新规则 + 强启发式训练带来的真实 Elo 涨幅。",
+                    "desc": f"AlphaZero 空间保留 Hex-ResNet（3.22M 参数），联赛使用 sims={use_sims} MCTS（零温度贪心）。该版本为 runs_az/v2 的 iter 0 热启动基线，用于直观衡量后续新规则 + 强启发式训练带来的真实 Elo 涨幅。",
                     "source": "runs_az/v2/snapshots/net_iter0000.pt",
                 }
             ti = train_iters.get(it)
             extra = (f"训练至第 {it} 轮（累计 {ti.get('games', '?')} 局，ploss={ti.get('ploss', '?')}，vloss={ti.get('vloss', '?')}）。"
                      if ti else f"训练至第 {it} 轮产出的轻量权重快照。")
+            tag = f"深度搜索版（sims={use_sims}）" if m.group(2) else f"标准版（sims={use_sims}）"
             return {
-                "summary": f"AlphaZero Hex-ResNet 第 {it} 轮快照（sims={self.sims} MCTS）",
-                "desc": f"{extra} 架构：33 通道 6×8 odd-r 六角卷积残差塔 + 94 维视角旋转全局特征 + 空间保留策略/价值头（Masked 交叉熵训练）。",
+                "summary": f"AlphaZero Hex-ResNet 第 {it} 轮快照 · {tag}",
+                "desc": f"{extra} 联赛采用 sims={use_sims} 零温度 MCTS。架构：33 通道 6×8 odd-r 六角卷积残差塔 + 94 维视角旋转全局特征 + 空间保留策略/价值头。",
                 "source": f"runs_az/v2/snapshots/net_iter{it:04d}.pt",
             }
         return {"summary": "联赛选手", "desc": "联赛参赛选手", "source": "-"}
@@ -899,6 +898,73 @@ class LeagueEngine:
             "loss_reasons": sorted(loss_reasons.items(), key=lambda x: -x[1]),
             "vs": vs_list,
             "recent": list(reversed(my_matches[-30:])),
+        }
+
+    def perf_json(self) -> dict:
+        """读取 runs_az/<run>/log.jsonl 与 pfsp_state.json，输出训练速度与性能趋势监控数据。"""
+        log_p = self.run_dir / "log.jsonl"
+        by_iter: dict[int, dict] = {}
+        last_games_per_iter = 8
+        prev_games = None
+        if log_p.exists():
+            try:
+                for line in open(log_p):
+                    if not line.strip():
+                        continue
+                    r = json.loads(line)
+                    ev = r.get("event")
+                    if ev == "start":
+                        gpi = r.get("args", {}).get("games_per_iter")
+                        if gpi:
+                            last_games_per_iter = int(gpi)
+                    elif ev == "iter":
+                        it = int(r["iter"])
+                        games = int(r.get("games", 0))
+                        # 推断本轮新增局数（兼容从 checkpoint 续训）
+                        if prev_games is not None and games > prev_games:
+                            dg = games - prev_games
+                        else:
+                            dg = last_games_per_iter
+                        prev_games = games
+                        iter_s = max(float(r.get("iter_s", 0.0)), 0.1)
+                        play_s = max(float(r.get("play_s", 0.0)), 0.1)
+                        train_s = float(r.get("train_s", 0.0))
+                        infer = int(r.get("infer", 0))
+                        hits = int(r.get("cache_hits", 0))
+                        by_iter[it] = {
+                            "iter": it,
+                            "games": games,
+                            "delta_games": dg,
+                            "gpm": round(dg * 60.0 / iter_s, 1),
+                            "gph": round(dg * 3600.0 / iter_s),
+                            "sims_per_s": int(r.get("sims_per_s", 0)),
+                            "pos_per_s": round(infer / play_s) if play_s > 0.5 else 0,
+                            "play_s": round(float(r.get("play_s", 0.0)), 1),
+                            "train_s": round(train_s, 1),
+                            "iter_s": round(iter_s, 1),
+                            "cache_pct": round(100.0 * hits / max(infer + hits, 1), 1),
+                            "buffer": int(r.get("buffer", 0)),
+                            "ploss": r.get("ploss"),
+                            "vloss": r.get("vloss"),
+                        }
+            except Exception:
+                pass
+        series = [by_iter[k] for k in sorted(by_iter.keys())]
+        # 过滤掉 eval 重叠回收帧（play_s<5s）与纯异常尖峰点，避免把速度曲线 Y 轴拉坏
+        clean = [x for x in series if x["iter_s"] >= 2.0 and x["play_s"] >= 5.0]
+        latest = clean[-1] if clean else (series[-1] if series else None)
+        pfsp = None
+        pfsp_p = self.run_dir / "pfsp_state.json"
+        if pfsp_p.exists():
+            try:
+                pfsp = json.loads(pfsp_p.read_text())
+            except Exception:
+                pass
+        return {
+            "latest": latest,
+            "series": clean[-120:],
+            "recent": list(reversed(clean[-30:])),
+            "pfsp": pfsp,
         }
 
     def snapshot_json(self) -> dict:
@@ -1107,6 +1173,9 @@ DASHBOARD_HTML = """<!doctype html>
   #hover-tip .ht-hint { color:var(--muted); font-size:11px; margin-top:4px; }
   .btn-back { background:#21262d; color:var(--text); border:1px solid var(--border); border-radius:8px; padding:6px 14px; cursor:pointer; font-size:13px; }
   .btn-back:hover { border-color:var(--cyan); color:var(--cyan); }
+  .nav-tabs { display:flex; gap:8px; margin-left:auto; }
+  .nav-tab { background:#21262d; color:#c9d1d9; border:1px solid var(--border); border-radius:8px; padding:5px 13px; cursor:pointer; font-size:13px; font-weight:600; }
+  .nav-tab.active, .nav-tab:hover { border-color:var(--cyan); color:var(--cyan); background:rgba(57,197,207,0.12); }
   .pill { display:inline-block; background:#21262d; border-radius:6px; padding:3px 8px; margin:2px 4px 2px 0; font-size:12px; }
   .mat-cell { text-align:center; font-size:12px; border-radius:4px; font-variant-numeric:tabular-nums; }
   .feed { max-height:260px; overflow-y:auto; font-size:12.5px; }
@@ -1117,7 +1186,13 @@ DASHBOARD_HTML = """<!doctype html>
 </style>
 </head>
 <body>
-  <h1><span class="live-dot"></span> 碧蹄馆 · AlphaZero Elo 联赛直播看板</h1>
+  <h1>
+    <span class="live-dot"></span> 碧蹄馆 · AlphaZero Elo 联赛直播看板
+    <div class="nav-tabs">
+      <button class="nav-tab active" id="tab-main" onclick="openMain()">🏆 联赛总览</button>
+      <button class="nav-tab" id="tab-perf" onclick="openPerf()">⚡ 训练速度监控</button>
+    </div>
+  </h1>
   <div class="sub" id="subtitle">连接中…</div>
 
   <div id="hover-tip"></div>
@@ -1204,9 +1279,51 @@ DASHBOARD_HTML = """<!doctype html>
     </div>
   </div>
 
+  <div id="perf-view" style="display:none">
+    <div class="kpis" style="grid-template-columns:repeat(5, 1fr)">
+      <div class="kpi"><div class="lbl">最新产出速度</div><div class="val" style="color:var(--green)" id="p-gpm">-</div><div class="subv" id="p-gph">-</div></div>
+      <div class="kpi"><div class="lbl">MCTS 搜索吞吐</div><div class="val" style="color:var(--cyan)" id="p-sims">-</div><div class="subv" id="p-pos">-</div></div>
+      <div class="kpi"><div class="lbl">最新单轮耗时</div><div class="val" style="color:var(--gold)" id="p-iters">-</div><div class="subv" id="p-split">-</div></div>
+      <div class="kpi"><div class="lbl">MCTS 缓存命中率</div><div class="val" id="p-cache">-</div><div class="subv" id="p-buf">-</div></div>
+      <div class="kpi"><div class="lbl">最新 Loss (P / V)</div><div class="val" id="p-loss">-</div><div class="subv" id="p-iter-lbl">-</div></div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <h2>MCTS 搜索吞吐趋势（sims/s 随 iter 演化）</h2>
+        <svg id="perf-sims-svg" viewBox="0 0 640 240"></svg>
+      </div>
+      <div class="card">
+        <h2>自博弈产出速度趋势（局/分钟 随 iter 演化）</h2>
+        <svg id="perf-gpm-svg" viewBox="0 0 640 240"></svg>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <h2>最近 30 轮训练速度明细</h2>
+        <div style="max-height:360px; overflow-y:auto">
+          <table>
+            <thead><tr><th>iter</th><th class="num">局数</th><th class="num">局/分</th><th class="num">sims/s</th><th class="num">pos/s</th><th class="num">play_s</th><th class="num">train_s</th><th class="num">命中%</th><th class="num">ploss</th><th class="num">vloss</th></tr></thead>
+            <tbody id="p-tbl-body"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <h2>当前 PFSP 梯度陪练权重分布</h2>
+        <div class="sub" id="p-pfsp-sub" style="margin-bottom:8px">-</div>
+        <div style="max-height:330px; overflow-y:auto">
+          <table>
+            <thead><tr><th>陪练对手</th><th class="num">联赛 Elo</th><th class="num">抽样权重</th></tr></thead>
+            <tbody id="p-pfsp-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
 <script>
 let _standingsMap = {};
 let _activePlayer = null;
+let _activeTab = 'main';
 
 function showTip(ev, name) {
   const s = _standingsMap[name];
@@ -1232,19 +1349,105 @@ function moveTip(ev) {
 }
 function hideTip() { document.getElementById('hover-tip').style.display = 'none'; }
 
+function _showView(view) {
+  _activeTab = view;
+  document.getElementById('main-view').style.display = view === 'main' ? 'block' : 'none';
+  document.getElementById('detail-view').style.display = view === 'detail' ? 'block' : 'none';
+  document.getElementById('perf-view').style.display = view === 'perf' ? 'block' : 'none';
+  document.getElementById('tab-main').classList.toggle('active', view === 'main');
+  document.getElementById('tab-perf').classList.toggle('active', view === 'perf');
+}
+function openMain() {
+  _activePlayer = null;
+  location.hash = '';
+  _showView('main');
+}
+function openPerf() {
+  hideTip();
+  _activePlayer = null;
+  location.hash = 'perf';
+  _showView('perf');
+  refreshPerf();
+}
 function openPlayer(name) {
   hideTip();
   _activePlayer = name;
   location.hash = 'player/' + encodeURIComponent(name);
-  document.getElementById('main-view').style.display = 'none';
-  document.getElementById('detail-view').style.display = 'block';
+  _showView('detail');
   refreshDetail();
 }
-function closePlayer() {
-  _activePlayer = null;
-  location.hash = '';
-  document.getElementById('detail-view').style.display = 'none';
-  document.getElementById('main-view').style.display = 'block';
+function closePlayer() { openMain(); }
+
+function drawLineSvg(svgId, series, key, color, unit) {
+  const svg = document.getElementById(svgId);
+  if (!series || series.length < 2) {
+    svg.innerHTML = '<text x="320" y="120" fill="#8b949e" text-anchor="middle" font-size="14">等待更多迭代数据…</text>';
+    return;
+  }
+  const pad = {l:52, r:18, t:18, b:28}, W = 640, H = 240;
+  const xs = series.map(d => d.iter);
+  const ys = series.map(d => d[key]);
+  const minX = Math.min(...xs), maxX = Math.max(minX + 1, ...xs);
+  const minY = 0, maxY = Math.max(10, Math.ceil(Math.max(...ys) * 1.12));
+  const sx = x => pad.l + (x - minX) / (maxX - minX) * (W - pad.l - pad.r);
+  const sy = y => H - pad.b - (y - minY) / Math.max(1, maxY - minY) * (H - pad.t - pad.b);
+  let html = '';
+  for (let i = 0; i <= 4; i++) {
+    const yv = minY + (maxY - minY) * i / 4;
+    const yy = sy(yv);
+    html += `<line x1="${pad.l}" y1="${yy}" x2="${W-pad.r}" y2="${yy}" stroke="#21262d" stroke-width="1"/>`;
+    html += `<text x="${pad.l-6}" y="${yy+4}" fill="#8b949e" font-size="11" text-anchor="end">${Math.round(yv)}</text>`;
+  }
+  const pts = series.map(d => `${sx(d.iter)},${sy(d[key])}`).join(' ');
+  const area = `${sx(series[0].iter)},${H-pad.b} ${pts} ${sx(series[series.length-1].iter)},${H-pad.b}`;
+  html += `<polygon points="${area}" fill="${color}" fill-opacity="0.12"/>`;
+  html += `<polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2.2"/>`;
+  const last = series[series.length - 1];
+  html += `<circle cx="${sx(last.iter)}" cy="${sy(last[key])}" r="4.5" fill="${color}"><title>iter ${last.iter}: ${last[key]} ${unit}</title></circle>`;
+  html += `<text x="${W-pad.r-4}" y="16" fill="${color}" font-size="12" font-weight="700" text-anchor="end">最新: ${last[key]} ${unit} (iter ${last.iter})</text>`;
+  svg.innerHTML = html;
+}
+
+async function refreshPerf() {
+  try {
+    const r = await fetch('/api/perf');
+    const d = await r.json();
+    const l = d.latest;
+    if (l) {
+      document.getElementById('p-gpm').textContent = `${l.gpm} 局/分`;
+      document.getElementById('p-gph').textContent = `约 ${l.gph} 局/小时 · 本轮 ${l.delta_games} 局`;
+      document.getElementById('p-sims').textContent = `${l.sims_per_s} sims/s`;
+      document.getElementById('p-pos').textContent = `GPU/推理 ${l.pos_per_s} pos/s`;
+      document.getElementById('p-iters').textContent = `${l.iter_s}s`;
+      document.getElementById('p-split').textContent = `自博弈 ${l.play_s}s · 训练 ${l.train_s}s`;
+      document.getElementById('p-cache').textContent = `${l.cache_pct}%`;
+      document.getElementById('p-buf').textContent = `Buffer ${l.buffer} / 60000`;
+      document.getElementById('p-loss').textContent = l.ploss != null ? `${Number(l.ploss).toFixed(2)} / ${Number(l.vloss).toFixed(3)}` : '-';
+      document.getElementById('p-iter-lbl').textContent = `iter ${l.iter} · 累计 ${l.games} 局`;
+    }
+    drawLineSvg('perf-sims-svg', d.series, 'sims_per_s', '#39c5cf', 'sims/s');
+    drawLineSvg('perf-gpm-svg', d.series, 'gpm', '#3fb950', '局/分');
+    document.getElementById('p-tbl-body').innerHTML = (d.recent || []).map(x => `<tr>
+      <td><b>${x.iter}</b></td>
+      <td class="num">${x.delta_games}</td>
+      <td class="num" style="color:var(--green);font-weight:600">${x.gpm}</td>
+      <td class="num" style="color:var(--cyan);font-weight:600">${x.sims_per_s}</td>
+      <td class="num">${x.pos_per_s}</td>
+      <td class="num">${x.play_s}s</td>
+      <td class="num">${x.train_s}s</td>
+      <td class="num">${x.cache_pct}%</td>
+      <td class="num">${x.ploss != null ? Number(x.ploss).toFixed(2) : '-'}</td>
+      <td class="num">${x.vloss != null ? Number(x.vloss).toFixed(3) : '-'}</td>
+    </tr>`).join('');
+    if (d.pfsp) {
+      document.getElementById('p-pfsp-sub').textContent = `当前基准 AI Elo: ${d.pfsp.ai_elo} · 陪练比例 ${Math.round((d.pfsp.opp_prob||0)*100)}% · 共 ${(d.pfsp.pool||[]).length} 位对手`;
+      document.getElementById('p-pfsp-body').innerHTML = (d.pfsp.pool || []).slice(0, 15).map(p => `<tr>
+        <td><a class="plink" onclick="openPlayer('${p.name}')">${p.name}</a></td>
+        <td class="num">${p.elo}</td>
+        <td class="num"><b>${(p.prob*100).toFixed(1)}%</b></td>
+      </tr>`).join('');
+    }
+  } catch (e) {}
 }
 async function refreshDetail() {
   if (!_activePlayer) return;
@@ -1298,8 +1501,10 @@ window.addEventListener('hashchange', () => {
   if (location.hash.startsWith('#player/')) {
     const nm = decodeURIComponent(location.hash.slice(8));
     if (nm !== _activePlayer) openPlayer(nm);
-  } else if (_activePlayer) {
-    closePlayer();
+  } else if (location.hash === '#perf') {
+    if (_activeTab !== 'perf') openPerf();
+  } else if (_activeTab !== 'main') {
+    openMain();
   }
 });
 function drawChart(curve) {
@@ -1417,7 +1622,8 @@ async function refresh() {
 }
 refresh();
 if (location.hash.startsWith('#player/')) openPlayer(decodeURIComponent(location.hash.slice(8)));
-setInterval(() => { refresh(); if (_activePlayer) refreshDetail(); }, 4000);
+else if (location.hash === '#perf') openPerf();
+setInterval(() => { refresh(); if (_activePlayer) refreshDetail(); if (_activeTab === 'perf') refreshPerf(); }, 4000);
 </script>
 </body>
 </html>
@@ -1433,6 +1639,13 @@ def start_web(engine: LeagueEngine, port: int):
             from urllib.parse import unquote
             if self.path == "/api/state":
                 body = json.dumps(engine.snapshot_json(), ensure_ascii=False).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/api/perf":
+                body = json.dumps(engine.perf_json(), ensure_ascii=False).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
@@ -1466,7 +1679,9 @@ def main():
     ap.add_argument("--run", default=str(ROOT / "runs_az" / "v2"))
     ap.add_argument("--port", type=int, default=8050)
     ap.add_argument("--sims", type=int, default=48, help="联赛每步 MCTS 模拟数")
-    ap.add_argument("--max-roster", type=int, default=32, help="联赛最大席位（含2锚点）")
+    ap.add_argument("--deep-sims", type=int, default=192, help="深度搜索版快照每步 MCTS 模拟数（0=关闭）")
+    ap.add_argument("--deep-every", type=int, default=9, help="每 N 轮快照额外派出一个深度搜索版参赛")
+    ap.add_argument("--max-roster", type=int, default=32, help="联赛最大席位（含锚点）")
     ap.add_argument("--snapshot-every", type=int, default=20, help="自动收割快照间隔")
     ap.add_argument("--workers", type=int, default=3, help="并行对局进程数（纯Python脚本/NN均可真并行）")
     args = ap.parse_args()
@@ -1481,7 +1696,9 @@ def main():
     engine = LeagueEngine(Path(args.run), sims=args.sims,
                           max_roster=args.max_roster,
                           snapshot_every=args.snapshot_every,
-                          workers=args.workers)
+                          workers=args.workers,
+                          deep_sims=args.deep_sims,
+                          deep_every=args.deep_every)
     start_web(engine, args.port)
     engine.run_forever()
 
