@@ -1,14 +1,14 @@
 {
-  "name": "v3_iter_0252_s192",
-  "elo": 1819.1,
-  "ci": 76.2,
-  "games": 175,
-  "wr": 56.0,
-  "jp_wr": 38.6,
-  "mg_wr": 73.6,
-  "source": "runs_az/v3/snapshots/net_iter0252.pt",
-  "season": 66,
-  "exported_at": "2026-12-22T13:35:23Z",
+  "name": "v3_iter_0264_s192",
+  "elo": 1818.9,
+  "ci": 67.5,
+  "games": 316,
+  "wr": 52.8,
+  "jp_wr": 34.2,
+  "mg_wr": 71.5,
+  "source": "runs_az/v3/snapshots/net_iter0264.pt",
+  "season": 67,
+  "exported_at": "2026-12-22T14:34:39Z",
   "arch": "v2",
   "ch": 96,
   "n_blocks": 6,
@@ -17,6 +17,6 @@
   "n_global": 94,
   "n_actions": 20879,
   "onnx_size_mb": 10.11,
-  "max_logit_err": 6.676e-06,
-  "max_val_err": 1.371e-06
+  "max_logit_err": 7.629e-06,
+  "max_val_err": 8.941e-07
 }
