@@ -1,0 +1,21 @@
+{
+  "name": "v3_iter_0129_s192",
+  "elo": 1740.6,
+  "ci": 72.9,
+  "games": 260,
+  "wr": 54.6,
+  "jp_wr": 35.4,
+  "mg_wr": 73.8,
+  "source": "runs_az/v3/snapshots/net_iter0129.pt",
+  "exported_at": "2026-12-22T00:36:04Z",
+  "arch": "v2",
+  "ch": 96,
+  "n_blocks": 6,
+  "n_planes": 33,
+  "n_board": 1584,
+  "n_global": 94,
+  "n_actions": 20879,
+  "onnx_size_mb": 10.11,
+  "max_logit_err": 5.96e-06,
+  "max_val_err": 4.023e-07
+}
