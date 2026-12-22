@@ -51,6 +51,7 @@ tools/*.png
 # ===== Web 构建产物（发布到 gh-pages 分支）=====
 web/data/
 web/dist/
+web/.last_deployed_season.json
 
 # ===== 系统文件 =====
 .DS_Store
