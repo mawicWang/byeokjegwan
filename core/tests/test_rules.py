@@ -319,10 +319,10 @@ def test_entry_later_turn_and_blocked():
     # 未进场单位后续回合仍可进
     g = fresh(turn=3, side=JP)
     assert any(a.kind == "move" and a.unit == "kuroda" for a in g.legal_actions())
-    # 敌军占住全部进场线首格 → 无法进场（但仍有wait/pass）
+    # 敌军占住全部合法场内入场首格（上线 (2,0) + 下线 (5,-1) 的场内入口 (4,0)/(5,0)）→ 无法进场（仍有 wait）
     g2 = fresh(side=JP)
-    for i, c in enumerate(D.ENTRY[JP]):
-        put(g2, ["lirumei", "lirubai", "zhangshijue"][:len(D.ENTRY[JP])][i], c)
+    for uid, cell in zip(["lirumei", "lirubai", "zhangshijue"], [(2, 0), (4, 0), (5, 0)]):
+        put(g2, uid, cell)
     assert not any(a.kind == "move" and a.unit == "kuroda" for a in g2.legal_actions())
     assert any(a.kind == "wait" and a.unit == "kuroda" for a in g2.legal_actions())
     # 友军占上线首格(2,0)：可穿越该格继续进场（不能停友军格）

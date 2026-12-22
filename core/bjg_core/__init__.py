@@ -1,4 +1,4 @@
-"""bjg_core —— 碧蹄馆兵棋纯 Python 规则引擎（零第三方依赖）。
+"""bjg_core —— 碧蹄馆兵棋规则适配层（底层规则由 C++17 单一核心 `bjg_fast` 驱动）。
 
 UI 与 RL 均只通过本包公开 API 交互：
     Game(seed, opts).legal_actions() / .step(action) / .obs()

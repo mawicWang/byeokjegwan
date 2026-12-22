@@ -1,7 +1,7 @@
 # 碧蹄馆 · 电子版兵棋与 AlphaZero 训练平台
 
 明信片兵棋《碧蹄馆》（1593 碧蹄馆之战）的完整电子化与 AI 研究实现：
-**Godot 4 热座/观战 UI + Python/C++17 双核心规则引擎 + OpenSpiel 兼容层 + MPS GPU 加速 AlphaZero + 实时 Elo 联赛看板**。
+**Godot 4 热座/观战 UI + C++17 单一规则核心（Python 薄适配层）+ OpenSpiel 兼容层 + MPS GPU 加速 AlphaZero + 实时 Elo 联赛看板**。
 规则逐页转录自 DIY 素材规则书并实现全部勘误；UI 与核心严格分离，仅经 TCP JSON-lines API 交互。
 
 ---
@@ -30,10 +30,10 @@ cd 碧蹄馆
 ## 目录结构
 
 ```text
-core/bjg_core/    Python 权威规则引擎（状态机/合法动作/战斗/事件流，零依赖，确定性可重放）
-core/bjg_fast/    C++17 原生加速核心（bjg_fast.cpp 状态引擎 + mcts_fast.cpp 批量 MCTS，导入自动编译）
+core/bjg_core/    Python 薄适配层（静态数据/几何/UI obs 格式化/确定性 RNG 与 JSON 存读档，规则全走 bjg_fast）
+core/bjg_fast/    C++17 单一规则核心（bjg_fast.cpp 规则引擎与事件流 + mcts_fast.cpp 批量 MCTS，导入自动编译）
 core/server.py    TCP JSON-lines 服务（Godot UI 专用适配层）
-core/tests/       全量规则回归 + 双核心影子比对（test_fast_shadow.py）+ C++ MCTS 校验（test_fast_mcts.py）
+core/tests/       全量规则回归 + 封装一致性校验（test_fast_shadow.py）+ C++ MCTS 校验（test_fast_mcts.py）
 rl/               AlphaZero 训练与评测全家桶：
   bjg_env.py      固定动作表（20,879 动作）与空间/全局张量编码（[33,6,8] + [94]）
   bjg_spiel.py    OpenSpiel 显式随机机会节点封装（"python_bjg"）
@@ -54,14 +54,17 @@ run_train.sh      一键启动 AlphaZero 训练（caffeinate 防休眠 + 断点�
 
 ---
 
-## ⚠️ 双核心维护铁律（必读）
+## 单一规则核心架构
 
-本项目同时维护 Python 权威核心（`core/bjg_core/`，服务于 Godot UI 与测试基准）与 C++17 加速核心（`core/bjg_fast/`，服务于 AlphaZero 训练、蒸馏、联赛与人机推理）：
+本项目以 `core/bjg_fast/bjg_fast.cpp` 作为**唯一规则事实源（Single Source of Truth）**，同时驱动 AlphaZero 训练/MCTS、教师蒸馏、实时 Elo 联赛、人机推理与 Godot UI；`core/bjg_core/` 仅作为面向 UI、OpenSpiel 与测试的薄适配层，不再重复实现规则逻辑。
 
-> **任何游戏规则逻辑改动，必须同步更新 `core/bjg_core/` 与 `core/bjg_fast/` 两端，并运行全量影子测试验证逐帧完全一致（观测张量误差 `0.000e+00`），严禁只改一端。**
+> **任何游戏规则逻辑改动，只需更新 `core/bjg_fast/bjg_fast.cpp` 并重新编译，再运行全量测试与 Godot 冒烟校验即可。**
 
 ```bash
-# 规则测试 + 双核心影子比对 + C++ MCTS + RL 单测
+# 重新编译 C++17 原生库（原子替换，不影响运行中的后台训练/联赛）
+bash core/bjg_fast/build.sh && bash core/bjg_fast/build_mcts.sh
+
+# 规则测试 + 封装一致性校验 + C++ MCTS + RL 单测
 PYTHONPATH=core:. .venv/bin/python -m pytest core/tests/ rl/test_rl.py -q
 
 # UI ↔ 核心整局冒烟（headless，含存读档一致性）

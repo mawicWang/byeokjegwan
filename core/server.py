@@ -116,6 +116,8 @@ class Server:
             return resp
         if cmd == "reload_terrain":
             warnings = D.reload_terrain()
+            import bjg_fast
+            bjg_fast.reload_config()
             if self.game is not None:
                 self.game._legal_cache = None
             resp = {"ok": True, "static": static_payload(), "warnings": warnings}

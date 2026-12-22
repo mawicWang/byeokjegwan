@@ -73,6 +73,92 @@ static constexpr int8_t TERRAIN_NONE = 0;
 static constexpr int8_t TERRAIN_ADV = 1;
 static constexpr int8_t TERRAIN_DIS = 2;
 
+// Win reasons
+static constexpr int8_t WIN_NONE = 0;
+static constexpr int8_t WIN_MORALE_BELOW_1 = 1;
+static constexpr int8_t WIN_TAKAKAGE_DEAD = 2;
+static constexpr int8_t WIN_UKITA_DEAD = 3;
+static constexpr int8_t WIN_MORALE_ABOVE_8 = 4;
+static constexpr int8_t WIN_LIRUSONG_DEAD = 5;
+static constexpr int8_t WIN_TURN8_TRACK = 6;
+
+// Event kinds (for optional UI/log event recording; zero overhead when EventBuf* == nullptr)
+static constexpr uint8_t EV_SETUP = 1;
+static constexpr uint8_t EV_TURN = 2;
+static constexpr uint8_t EV_WEATHER = 3;
+static constexpr uint8_t EV_REINFORCE = 4;
+static constexpr uint8_t EV_ACTION_PHASE = 5;
+static constexpr uint8_t EV_PASS = 6;
+static constexpr uint8_t EV_END_PHASE = 7;
+static constexpr uint8_t EV_ENTER = 8;
+static constexpr uint8_t EV_MOVE = 9;
+static constexpr uint8_t EV_FLIP = 10;
+static constexpr uint8_t EV_MORALE = 11;
+static constexpr uint8_t EV_ELIMINATE = 12;
+static constexpr uint8_t EV_GAME_OVER = 13;
+static constexpr uint8_t EV_COMBAT = 14;
+static constexpr uint8_t EV_RETREAT = 15;
+static constexpr uint8_t EV_ADVANCE = 16;
+static constexpr uint8_t EV_ADVANCE_SKIP = 17;
+static constexpr uint8_t EV_WAIT = 18;
+static constexpr uint8_t EV_RALLY = 19;
+static constexpr uint8_t EV_BOMBARD_ROLL = 20;
+static constexpr uint8_t EV_BOMBARD = 21;
+static constexpr uint8_t EV_BOMBARD_SKIP = 22;
+
+// Event reasons
+static constexpr int8_t RSN_NONE = 0;
+static constexpr int8_t RSN_HILL = 1;
+static constexpr int8_t RSN_RALLY = 2;
+static constexpr int8_t RSN_COMBAT = 3;
+static constexpr int8_t RSN_HILL_MOVE = 4;
+static constexpr int8_t RSN_RETREAT = 5;
+static constexpr int8_t RSN_RETREAT_HILL = 6;
+static constexpr int8_t RSN_STAR_RING6 = 7;
+static constexpr int8_t RSN_STAR_EMPTY2 = 8;
+static constexpr int8_t RSN_COMBAT_DISRUPTED = 9;
+static constexpr int8_t RSN_NO_OPTIONS = 10;
+static constexpr int8_t RSN_CELL_OCCUPIED = 11;
+
+struct EngineEvent {
+    uint8_t kind;
+    int8_t a;
+    int8_t b;
+    int8_t c;
+    int8_t d;
+    int8_t e;
+    int8_t f;
+    int8_t g;
+    int8_t h;
+    int8_t i;
+    int8_t j;
+    int8_t k;
+    int8_t l;
+    int8_t m;
+    int8_t pad[2];
+};
+
+struct EventBuf {
+    EngineEvent* items;
+    int cap;
+    int count;
+
+    inline void push(const EngineEvent& ev) {
+        if (count < cap) {
+            items[count++] = ev;
+        }
+    }
+};
+
+// Direct dice callback for non-chance-node callers (e.g., Godot UI / seeded RNG / dice_hook)
+typedef int (*DiceCallback)(
+    uint8_t kind, int n,
+    int unit_or_att, int def,
+    int total, int defense, int terrain,
+    int need, int df, int friends, int turn,
+    int* out_dice, void* user_data
+);
+
 // Hex odd-r offsets: W, E, NW, NE, SW, SE
 static constexpr int DR_EVEN[6] = {0, 0, -1, -1, 1, 1};
 static constexpr int DC_EVEN[6] = {-1, 1, -1, 0, -1, 0};
@@ -210,7 +296,8 @@ struct EngineState {
     int8_t morale;
     int8_t phase;
     int8_t side_to_move;
-    int8_t winner;  // -1 none, 0 JP, 1 MING
+    int8_t winner;      // -1 none, 0 JP, 1 MING
+    int8_t win_reason;  // WIN_* enum
     uint8_t passed_mask;
     uint8_t opt_bombard;
 
@@ -284,44 +371,93 @@ static inline void set_unit_cell(EngineState& s, int u, int8_t cell) {
     s.unit_cell[u] = cell;
 }
 
-static inline void check_victory(EngineState& s) {
+static inline void check_victory(EngineState& s, EventBuf* ev = nullptr) {
     if (s.winner >= 0) return;
     if (s.morale < 1) {
         s.winner = SIDE_MING;
+        s.win_reason = WIN_MORALE_BELOW_1;
     } else if (s.unit_status[G.uid_takakage] == ST_DEAD) {
         s.winner = SIDE_MING;
+        s.win_reason = WIN_TAKAKAGE_DEAD;
     } else if (s.unit_status[G.uid_ukita] == ST_DEAD) {
         s.winner = SIDE_MING;
+        s.win_reason = WIN_UKITA_DEAD;
     } else if (s.morale > 8) {
         s.winner = SIDE_JP;
+        s.win_reason = WIN_MORALE_ABOVE_8;
     } else if (s.unit_status[G.uid_lirusong] == ST_DEAD) {
         s.winner = SIDE_JP;
+        s.win_reason = WIN_LIRUSONG_DEAD;
     }
     if (s.winner >= 0) {
         s.phase = PH_OVER;
+        if (ev) {
+            EngineEvent e{};
+            e.kind = EV_GAME_OVER;
+            e.a = s.winner;
+            e.c = s.win_reason;
+            ev->push(e);
+        }
     }
 }
 
-static inline void morale_shift(EngineState& s, int delta) {
+static inline void morale_shift(EngineState& s, int delta,
+                                int8_t reason = RSN_NONE, EventBuf* ev = nullptr) {
     s.morale = static_cast<int8_t>(s.morale + delta);
-    check_victory(s);
+    if (ev) {
+        EngineEvent e{};
+        e.kind = EV_MORALE;
+        e.b = s.morale;
+        e.c = reason;
+        e.d = static_cast<int8_t>(delta);
+        ev->push(e);
+    }
+    check_victory(s, ev);
 }
 
-static inline void eliminate_unit(EngineState& s, int u) {
+static inline void eliminate_unit(EngineState& s, int u,
+                                  int8_t reason = RSN_COMBAT_DISRUPTED, EventBuf* ev = nullptr) {
     s.unit_status[u] = ST_DEAD;
     set_unit_cell(s, u, -1);
-    check_victory(s);
+    if (ev) {
+        EngineEvent e{};
+        e.kind = EV_ELIMINATE;
+        e.a = static_cast<int8_t>(u);
+        e.c = reason;
+        ev->push(e);
+    }
+    check_victory(s, ev);
 }
 
-// Dice hook for pending-action replay
+// Dice hook for pending-action replay (OpenSpiel chance chain) or direct callback (UI/seeded RNG)
 struct DiceReplay {
-    const int8_t (*confirmed)[2];
-    int confirmed_len;
-    int req_count;
-    ChanceReq first_unconfirmed;
+    const int8_t (*confirmed)[2] = nullptr;
+    int confirmed_len = 0;
+    int req_count = 0;
+    ChanceReq first_unconfirmed = {DICE_NONE, 0, 0, 0, 0};
+    DiceCallback cb = nullptr;
+    void* cb_user = nullptr;
+    int cb_error = 0;
 
     void roll(uint8_t kind, int n, int8_t total, int8_t defense,
-              int8_t terrain, int8_t need, int out_dice[2]) {
+              int8_t terrain, int8_t need, int out_dice[2],
+              int unit_or_att = -1, int def = -1,
+              int df = 0, int friends = 0, int turn = 0) {
+        if (cb != nullptr) {
+            if (cb_error != 0) {
+                out_dice[0] = 1;
+                out_dice[1] = (n > 1) ? 1 : 0;
+                return;
+            }
+            int rc = cb(kind, n, unit_or_att, def, total, defense, terrain,
+                        need, df, friends, turn, out_dice, cb_user);
+            if (rc != 0) {
+                cb_error = rc;
+                out_dice[0] = 1;
+                out_dice[1] = (n > 1) ? 1 : 0;
+            }
+            return;
+        }
         int idx = req_count++;
         if (idx < confirmed_len) {
             out_dice[0] = confirmed[idx][0];
@@ -342,13 +478,13 @@ struct DiceReplay {
 };
 
 // Forward declarations
-static void begin_turn(EngineState& s, DiceReplay& dr);
-static void auto_skip_if_needed(EngineState& s, DiceReplay& dr);
-static void end_action(EngineState& s, DiceReplay& dr);
-static void finish_activation(EngineState& s, int u, DiceReplay& dr);
+static void begin_turn(EngineState& s, DiceReplay& dr, EventBuf* ev = nullptr);
+static void auto_skip_if_needed(EngineState& s, DiceReplay& dr, EventBuf* ev = nullptr);
+static void end_action(EngineState& s, DiceReplay& dr, EventBuf* ev = nullptr);
+static void finish_activation(EngineState& s, int u, DiceReplay& dr, EventBuf* ev = nullptr);
 static void do_attack(EngineState& s, int att, int def, int8_t frm,
-                      bool move_crossed, DiceReplay& dr);
-static void prune_advance(EngineState& s, DiceReplay& dr);
+                      bool move_crossed, DiceReplay& dr, EventBuf* ev = nullptr);
+static void prune_advance(EngineState& s, DiceReplay& dr, EventBuf* ev = nullptr);
 
 static bool has_active_options(const EngineState& s, int8_t side) {
     for (int u = 0; u < N_UNITS; ++u) {
@@ -362,19 +498,43 @@ static bool has_active_options(const EngineState& s, int8_t side) {
     return false;
 }
 
-static void apply_move(EngineState& s, int u, const int8_t* path, int path_len) {
+static void apply_move(EngineState& s, int u, const int8_t* path, int path_len,
+                       EventBuf* ev = nullptr) {
     int8_t frm = s.unit_cell[u];
     if (s.unit_status[u] == ST_OFFBOARD) {
         s.unit_status[u] = ST_ONBOARD;
+        if (ev) {
+            EngineEvent e{};
+            e.kind = EV_ENTER;
+            e.a = static_cast<int8_t>(u);
+            e.b = path[0];
+            ev->push(e);
+        }
     }
     set_unit_cell(s, u, path[path_len - 1]);
+    if (ev) {
+        EngineEvent e{};
+        e.kind = EV_MOVE;
+        e.a = static_cast<int8_t>(u);
+        e.d = static_cast<int8_t>(path_len);
+        e.e = (path_len >= 1) ? path[0] : -1;
+        e.f = (path_len >= 2) ? path[1] : -1;
+        ev->push(e);
+    }
     for (int i = 0; i < path_len; ++i) {
         int8_t step = path[i];
         if (G.is_hill[step] && (frm < 0 || !G.is_hill[frm])) {
             if (s.unit_face[u] == FACE_FORMED) {
                 s.unit_face[u] = FACE_DISRUPTED;
+                if (ev) {
+                    EngineEvent e{};
+                    e.kind = EV_FLIP;
+                    e.a = static_cast<int8_t>(u);
+                    e.c = RSN_HILL;
+                    ev->push(e);
+                }
             } else {
-                morale_shift(s, (G.units[u].side == SIDE_MING) ? 1 : -1);
+                morale_shift(s, (G.units[u].side == SIDE_MING) ? 1 : -1, RSN_HILL_MOVE, ev);
                 if (s.winner >= 0) return;
             }
         }
@@ -440,35 +600,72 @@ static int compute_flank_bonus(const EngineState& s, int att, int def, int8_t ou
     return count;
 }
 
-static void do_attack(EngineState& s, int att, int def, int8_t frm,
-                      bool move_crossed, DiceReplay& dr) {
-    int8_t contribs[6];
-    int bonus = compute_flank_bonus(s, att, def, contribs);
+static bool resolve_attack_core(const EngineState& s, int att, int def, int8_t frm,
+                                bool move_crossed, DiceReplay& dr, EventBuf* ev,
+                                int& out_bonus, int8_t out_contribs[6]) {
+    int bonus = compute_flank_bonus(s, att, def, out_contribs);
+    out_bonus = bonus;
     int8_t dcell = s.unit_cell[def];
     bool crossed = move_crossed || (G.is_stream[frm][dcell] && !G.is_bridge[frm][dcell]);
-    int total = unit_atk(s, att) + bonus - (crossed ? 1 : 0);
+    int base = unit_atk(s, att);
+    int total = base + bonus - (crossed ? 1 : 0);
     int df = unit_def(s, def);
     bool a_hill = G.is_hill[frm] != 0;
     bool d_hill = G.is_hill[dcell] != 0;
 
     int dice[2] = {0, 0};
+    int dice_len = 1;
     int die = 0;
+    int8_t terrain = TERRAIN_NONE;
     if (a_hill && !d_hill) {
+        dice_len = 2;
+        terrain = TERRAIN_ADV;
         dr.roll(DICE_COMBAT, 2, static_cast<int8_t>(total), static_cast<int8_t>(df),
-                TERRAIN_ADV, 0, dice);
+                TERRAIN_ADV, 0, dice, att, def, df, 0, s.turn);
         die = (dice[0] > dice[1]) ? dice[0] : dice[1];
     } else if (d_hill && !a_hill) {
+        dice_len = 2;
+        terrain = TERRAIN_DIS;
         dr.roll(DICE_COMBAT, 2, static_cast<int8_t>(total), static_cast<int8_t>(df),
-                TERRAIN_DIS, 0, dice);
+                TERRAIN_DIS, 0, dice, att, def, df, 0, s.turn);
         die = (dice[0] < dice[1]) ? dice[0] : dice[1];
     } else {
+        dice_len = 1;
+        terrain = TERRAIN_NONE;
         dr.roll(DICE_COMBAT, 1, static_cast<int8_t>(total), static_cast<int8_t>(df),
-                TERRAIN_NONE, 0, dice);
+                TERRAIN_NONE, 0, dice, att, def, df, 0, s.turn);
         die = dice[0];
     }
-    if (s.winner >= 0) return;
+    bool win = (total + die >= df);
+    if (ev && dr.cb_error == 0) {
+        EngineEvent e{};
+        e.kind = EV_COMBAT;
+        e.a = static_cast<int8_t>(att);
+        e.b = static_cast<int8_t>(def);
+        e.c = static_cast<int8_t>(base);
+        e.d = static_cast<int8_t>(bonus);
+        e.e = crossed ? 1 : 0;
+        e.f = static_cast<int8_t>(total);
+        e.g = terrain;
+        e.h = static_cast<int8_t>(die);
+        e.i = static_cast<int8_t>(df);
+        e.j = static_cast<int8_t>(dice[0]);
+        e.k = static_cast<int8_t>(dice[1]);
+        e.l = static_cast<int8_t>(dice_len);
+        e.m = win ? 1 : 0;
+        ev->push(e);
+    }
+    return win;
+}
 
-    if (total + die >= df) {
+static void do_attack(EngineState& s, int att, int def, int8_t frm,
+                      bool move_crossed, DiceReplay& dr, EventBuf* ev) {
+    int8_t contribs[6];
+    int bonus = 0;
+    bool win = resolve_attack_core(s, att, def, frm, move_crossed, dr, ev, bonus, contribs);
+    if (dr.cb_error != 0 || s.winner >= 0) return;
+
+    if (win) {
         s.combat_active = 1;
         s.combat_attacker = static_cast<int8_t>(att);
         s.combat_defender = static_cast<int8_t>(def);
@@ -477,16 +674,24 @@ static void do_attack(EngineState& s, int att, int def, int8_t frm,
         s.phase = PH_COMBAT;
         s.side_to_move = G.units[def].side;
     } else {
-        finish_activation(s, att, dr);
+        finish_activation(s, att, dr, ev);
     }
 }
 
 static bool maybe_bombard(EngineState& s, int u, int8_t attack_target,
-                          bool crossed_stream, DiceReplay& dr) {
+                          bool crossed_stream, DiceReplay& dr, EventBuf* ev = nullptr) {
     if (u != G.uid_yangyuan || !s.opt_bombard) return false;
     int dice[2] = {0, 0};
-    dr.roll(DICE_BOMBARD, 1, 0, 0, 0, 0, dice);
+    dr.roll(DICE_BOMBARD, 1, 0, 0, 0, 0, dice, u, -1, 0, 0, s.turn);
+    if (dr.cb_error != 0) return false;
     s.bombard_shots = static_cast<int8_t>(dice[0] / 2);
+    if (ev) {
+        EngineEvent e{};
+        e.kind = EV_BOMBARD_ROLL;
+        e.a = static_cast<int8_t>(dice[0]);
+        e.b = s.bombard_shots;
+        ev->push(e);
+    }
     if (s.bombard_shots <= 0) return false;
     s.after_bombard_unit = static_cast<int8_t>(u);
     s.after_bombard_target = attack_target;
@@ -496,27 +701,35 @@ static bool maybe_bombard(EngineState& s, int u, int8_t attack_target,
     return true;
 }
 
-static void prune_advance(EngineState& s, DiceReplay& dr) {
+static void prune_advance(EngineState& s, DiceReplay& dr, EventBuf* ev) {
     while (s.phase == PH_ADVANCE && s.winner < 0 && s.advance_len > 0) {
         if (s.occ[s.advance_cell] < 0) {
             s.side_to_move = G.units[s.advance_queue[0]].side;
             return;
         }
+        int8_t skipped = s.advance_queue[0];
         // pop front
         for (int i = 1; i < s.advance_len; ++i) {
             s.advance_queue[i - 1] = s.advance_queue[i];
         }
         --s.advance_len;
+        if (ev) {
+            EngineEvent e{};
+            e.kind = EV_ADVANCE_SKIP;
+            e.a = skipped;
+            e.c = RSN_CELL_OCCUPIED;
+            ev->push(e);
+        }
     }
     if (s.phase == PH_ADVANCE) {
         int att = s.combat_attacker;
         s.combat_active = 0;
         s.phase = PH_ACT;
-        finish_activation(s, att, dr);
+        finish_activation(s, att, dr, ev);
     }
 }
 
-static void end_action(EngineState& s, DiceReplay& dr) {
+static void end_action(EngineState& s, DiceReplay& dr, EventBuf* ev) {
     bool ming_near = false;
     bool ming_far = false;
     for (int u = 0; u < N_UNITS; ++u) {
@@ -529,61 +742,142 @@ static void end_action(EngineState& s, DiceReplay& dr) {
             }
         }
     }
+    if (ev) {
+        EngineEvent e{};
+        e.kind = EV_END_PHASE;
+        e.a = s.turn;
+        ev->push(e);
+    }
     if (ming_near) {
-        morale_shift(s, -1);
+        morale_shift(s, -1, RSN_STAR_RING6, ev);
     } else if (!ming_far) {
-        morale_shift(s, 1);
+        morale_shift(s, 1, RSN_STAR_EMPTY2, ev);
     }
     if (s.winner >= 0) return;
     if (s.turn >= 8) {
         s.winner = (s.morale <= 4) ? SIDE_MING : SIDE_JP;
+        s.win_reason = WIN_TURN8_TRACK;
         s.phase = PH_OVER;
+        if (ev) {
+            EngineEvent e{};
+            e.kind = EV_GAME_OVER;
+            e.a = s.winner;
+            e.c = s.win_reason;
+            ev->push(e);
+        }
         return;
     }
     ++s.turn;
-    begin_turn(s, dr);
+    if (ev) {
+        EngineEvent e{};
+        e.kind = EV_TURN;
+        e.a = s.turn;
+        ev->push(e);
+    }
+    begin_turn(s, dr, ev);
 }
 
-static void auto_skip_if_needed(EngineState& s, DiceReplay& dr) {
+static void auto_skip_if_needed(EngineState& s, DiceReplay& dr, EventBuf* ev) {
     for (int iter = 0; iter < 2; ++iter) {
         if (s.winner >= 0 || s.phase != PH_ACT) return;
         if (s.passed_mask & (1u << s.side_to_move)) {
             s.side_to_move ^= 1;
         } else if (!has_active_options(s, s.side_to_move)) {
-            s.passed_mask |= static_cast<uint8_t>(1u << s.side_to_move);
+            int8_t side = s.side_to_move;
+            s.passed_mask |= static_cast<uint8_t>(1u << side);
+            if (ev) {
+                EngineEvent e{};
+                e.kind = EV_PASS;
+                e.a = side;
+                e.c = RSN_NO_OPTIONS;
+                ev->push(e);
+            }
             s.side_to_move ^= 1;
         } else {
             return;
         }
     }
-    end_action(s, dr);
+    end_action(s, dr, ev);
 }
 
-static void begin_turn(EngineState& s, DiceReplay& dr) {
+static void begin_turn(EngineState& s, DiceReplay& dr, EventBuf* ev) {
     s.passed_mask = 0;
     std::memset(s.unit_activated, 0, sizeof(s.unit_activated));
     if (s.turn == 1) {
         s.weather = WEATHER_CLEAR;
+        if (ev) {
+            EngineEvent e{};
+            e.kind = EV_WEATHER;
+            e.a = 1;
+            e.b = WEATHER_CLEAR;
+            e.d = 0;
+            ev->push(e);
+        }
     } else {
         int dice[2] = {0, 0};
-        dr.roll(DICE_WEATHER, 2, 0, 0, 0, 0, dice);
+        dr.roll(DICE_WEATHER, 2, 0, 0, 0, 0, dice, -1, -1, 0, 0, s.turn);
+        if (dr.cb_error != 0) return;
         s.weather = (dice[0] == dice[1]) ? WEATHER_RAIN : WEATHER_CLEAR;
+        if (ev) {
+            EngineEvent e{};
+            e.kind = EV_WEATHER;
+            e.a = s.turn;
+            e.b = s.weather;
+            e.d = 2;
+            e.g = static_cast<int8_t>(dice[0]);
+            e.h = static_cast<int8_t>(dice[1]);
+            ev->push(e);
+        }
+    }
+    if (ev) {
+        bool has_reinforce = false;
+        for (int u = 0; u < N_UNITS; ++u) {
+            if (G.units[u].entry == s.turn) {
+                has_reinforce = true;
+                break;
+            }
+        }
+        if (has_reinforce) {
+            EngineEvent e{};
+            e.kind = EV_REINFORCE;
+            e.a = s.turn;
+            ev->push(e);
+        }
     }
     s.phase = PH_ACT;
     s.side_to_move = (s.turn == 1) ? SIDE_JP : ((s.morale <= 4) ? SIDE_JP : SIDE_MING);
-    auto_skip_if_needed(s, dr);
+    if (ev) {
+        EngineEvent e{};
+        e.kind = EV_ACTION_PHASE;
+        e.a = s.turn;
+        e.b = s.side_to_move;
+        ev->push(e);
+    }
+    auto_skip_if_needed(s, dr, ev);
 }
 
-static void finish_activation(EngineState& s, int u, DiceReplay& dr) {
+static void finish_activation(EngineState& s, int u, DiceReplay& dr, EventBuf* ev) {
     s.unit_activated[u] = 1;
     s.side_to_move = G.units[u].side ^ 1;
-    auto_skip_if_needed(s, dr);
+    auto_skip_if_needed(s, dr, ev);
 }
 
-static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay& dr) {
+static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay& dr,
+                                EventBuf* ev = nullptr) {
     if (s.phase == PH_SETUP) {
         set_unit_cell(s, G.uid_tachibana, a.cell);
-        begin_turn(s, dr);
+        if (ev) {
+            EngineEvent e1{};
+            e1.kind = EV_SETUP;
+            e1.a = G.uid_tachibana;
+            e1.b = a.cell;
+            ev->push(e1);
+            EngineEvent e2{};
+            e2.kind = EV_TURN;
+            e2.a = 1;
+            ev->push(e2);
+        }
+        begin_turn(s, dr, ev);
         if (s.winner >= 0) s.phase = PH_OVER;
         return;
     }
@@ -591,8 +885,20 @@ static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay&
         if (a.kind == ACT_BOMBARD) {
             s.unit_face[a.target] = FACE_DISRUPTED;
             --s.bombard_shots;
+            if (ev) {
+                EngineEvent e{};
+                e.kind = EV_BOMBARD;
+                e.a = a.target;
+                e.c = s.bombard_shots;
+                ev->push(e);
+            }
         } else {
             s.bombard_shots = 0;
+            if (ev) {
+                EngineEvent e{};
+                e.kind = EV_BOMBARD_SKIP;
+                ev->push(e);
+            }
         }
         if (s.bombard_shots <= 0) {
             int u = s.after_bombard_unit;
@@ -603,9 +909,9 @@ static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay&
             s.after_bombard_crossed = 0;
             s.phase = PH_ACT;
             if (tgt >= 0) {
-                do_attack(s, u, tgt, s.unit_cell[u], crossed, dr);
+                do_attack(s, u, tgt, s.unit_cell[u], crossed, dr, ev);
             } else {
-                finish_activation(s, u, dr);
+                finish_activation(s, u, dr, ev);
             }
         }
         if (s.winner >= 0) s.phase = PH_OVER;
@@ -616,14 +922,21 @@ static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay&
         int def = s.combat_defender;
         if (a.kind == ACT_COMBAT_FLIP) {
             s.unit_face[def] = FACE_DISRUPTED;
+            if (ev) {
+                EngineEvent e{};
+                e.kind = EV_FLIP;
+                e.a = static_cast<int8_t>(def);
+                e.c = RSN_COMBAT;
+                ev->push(e);
+            }
             s.combat_active = 0;
             if (s.winner < 0) {
                 s.phase = PH_ACT;
-                finish_activation(s, att, dr);
+                finish_activation(s, att, dr, ev);
             }
         } else if (a.kind == ACT_COMBAT_ELIM) {
             int8_t old = s.unit_cell[def];
-            eliminate_unit(s, def);
+            eliminate_unit(s, def, RSN_COMBAT_DISRUPTED, ev);
             if (s.winner >= 0) {
                 s.combat_active = 0;
                 s.phase = PH_OVER;
@@ -637,14 +950,22 @@ static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay&
             s.advance_cell = old;
             s.phase = PH_ADVANCE;
             s.side_to_move = G.units[att].side;
-            prune_advance(s, dr);
+            prune_advance(s, dr, ev);
         } else if (a.kind == ACT_COMBAT_RETREAT) {
             int8_t old = s.unit_cell[def];
             bool extra = G.is_hill[a.cell] != 0;
             set_unit_cell(s, def, a.cell);
-            morale_shift(s, (G.units[def].side == SIDE_MING) ? 1 : -1);
+            if (ev) {
+                EngineEvent e{};
+                e.kind = EV_RETREAT;
+                e.a = static_cast<int8_t>(def);
+                e.b = old;
+                e.c = a.cell;
+                ev->push(e);
+            }
+            morale_shift(s, (G.units[def].side == SIDE_MING) ? 1 : -1, RSN_RETREAT, ev);
             if (extra && s.winner < 0) {
-                morale_shift(s, (G.units[def].side == SIDE_MING) ? 1 : -1);
+                morale_shift(s, (G.units[def].side == SIDE_MING) ? 1 : -1, RSN_RETREAT_HILL, ev);
             }
             if (s.winner >= 0) {
                 s.combat_active = 0;
@@ -659,18 +980,33 @@ static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay&
             s.advance_cell = old;
             s.phase = PH_ADVANCE;
             s.side_to_move = G.units[att].side;
-            prune_advance(s, dr);
+            prune_advance(s, dr, ev);
         }
         if (s.winner >= 0) s.phase = PH_OVER;
         return;
     }
     if (s.phase == PH_ADVANCE) {
         if (a.kind == ACT_ADVANCE) {
+            if (ev) {
+                EngineEvent e{};
+                e.kind = EV_ADVANCE;
+                e.a = a.unit;
+                e.b = s.advance_cell;
+                ev->push(e);
+            }
             int8_t step[1] = {s.advance_cell};
-            apply_move(s, a.unit, step, 1);
+            apply_move(s, a.unit, step, 1, ev);
             if (s.winner >= 0) {
                 s.phase = PH_OVER;
                 return;
+            }
+        } else {
+            if (ev) {
+                EngineEvent e{};
+                e.kind = EV_ADVANCE_SKIP;
+                e.a = a.unit;
+                e.c = RSN_NONE;
+                ev->push(e);
             }
         }
         // pop front
@@ -678,7 +1014,7 @@ static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay&
             s.advance_queue[i - 1] = s.advance_queue[i];
         }
         --s.advance_len;
-        prune_advance(s, dr);
+        prune_advance(s, dr, ev);
         if (s.winner >= 0) s.phase = PH_OVER;
         return;
     }
@@ -686,7 +1022,13 @@ static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay&
     // PH_ACT
     int u = a.unit;
     if (a.kind == ACT_WAIT) {
-        finish_activation(s, u, dr);
+        if (ev) {
+            EngineEvent e{};
+            e.kind = EV_WAIT;
+            e.a = static_cast<int8_t>(u);
+            ev->push(e);
+        }
+        finish_activation(s, u, dr, ev);
     } else if (a.kind == ACT_RALLY) {
         int8_t ucell = s.unit_cell[u];
         int friends = 0;
@@ -696,39 +1038,63 @@ static void apply_engine_action(EngineState& s, const ActionDesc& a, DiceReplay&
             int8_t f = s.occ[nb];
             if (f >= 0 && G.units[f].side == uside) ++friends;
         }
-        int need = unit_def(s, u) + friends;
+        int df = unit_def(s, u);
+        int need = df + friends;
         int dice[2] = {0, 0};
-        dr.roll(DICE_RALLY, 2, 0, 0, 0, static_cast<int8_t>(need), dice);
-        if (dice[0] + dice[1] <= need) {
-            s.unit_face[u] = FACE_FORMED;
+        dr.roll(DICE_RALLY, 2, 0, 0, 0, static_cast<int8_t>(need), dice,
+                u, -1, df, friends, s.turn);
+        if (dr.cb_error != 0) return;
+        bool ok = (dice[0] + dice[1] <= need);
+        if (ev) {
+            EngineEvent e{};
+            e.kind = EV_RALLY;
+            e.a = static_cast<int8_t>(u);
+            e.c = static_cast<int8_t>(friends);
+            e.d = static_cast<int8_t>(need);
+            e.e = ok ? 1 : 0;
+            e.g = static_cast<int8_t>(dice[0]);
+            e.h = static_cast<int8_t>(dice[1]);
+            ev->push(e);
         }
-        finish_activation(s, u, dr);
+        if (ok) {
+            s.unit_face[u] = FACE_FORMED;
+            if (ev) {
+                EngineEvent e{};
+                e.kind = EV_FLIP;
+                e.a = static_cast<int8_t>(u);
+                e.c = RSN_RALLY;
+                ev->push(e);
+            }
+        }
+        finish_activation(s, u, dr, ev);
     } else if (a.kind == ACT_MOVE) {
         bool entering = (s.unit_status[u] == ST_OFFBOARD);
-        apply_move(s, u, a.path, a.path_len);
+        apply_move(s, u, a.path, a.path_len, ev);
         if (s.winner >= 0) {
             s.phase = PH_OVER;
             return;
         }
-        if (entering && maybe_bombard(s, u, -1, false, dr)) {
+        if (entering && maybe_bombard(s, u, -1, false, dr, ev)) {
             return;
         }
-        finish_activation(s, u, dr);
+        if (dr.cb_error != 0) return;
+        finish_activation(s, u, dr, ev);
     } else if (a.kind == ACT_ATTACK) {
-        do_attack(s, u, a.target, s.unit_cell[u], false, dr);
+        do_attack(s, u, a.target, s.unit_cell[u], false, dr, ev);
     } else if (a.kind == ACT_MOVE_ATTACK) {
         bool entering = (s.unit_status[u] == ST_OFFBOARD);
         int8_t start = move_start_cell(s, u, a.path, a.path_len);
         bool crossed = path_crossed_stream(start, a.path, a.path_len);
-        apply_move(s, u, a.path, a.path_len);
+        apply_move(s, u, a.path, a.path_len, ev);
         if (s.winner >= 0) {
             s.phase = PH_OVER;
             return;
         }
-        if (entering && maybe_bombard(s, u, a.target, crossed, dr)) {
+        if (entering && maybe_bombard(s, u, a.target, crossed, dr, ev)) {
             return;
         }
-        do_attack(s, u, a.target, s.unit_cell[u], crossed, dr);
+        if (dr.cb_error != 0) return;
+        do_attack(s, u, a.target, s.unit_cell[u], crossed, dr, ev);
     }
     if (s.winner >= 0) s.phase = PH_OVER;
 }
@@ -1415,6 +1781,7 @@ void bjg_reset(bjg::FastState* fs, int bombard_opt) {
     s.phase = PH_SETUP;
     s.side_to_move = SIDE_JP;
     s.winner = -1;
+    s.win_reason = WIN_NONE;
     s.passed_mask = 0;
     s.opt_bombard = bombard_opt ? 1 : 0;
 
@@ -1567,6 +1934,239 @@ void bjg_load_engine_state(
     fs->pending_action = -1;
     fs->pending_dice_len = 0;
     fs->chance_req = {DICE_NONE, 0, 0, 0, 0};
+}
+
+void bjg_set_win_reason(bjg::FastState* fs, int win_reason) {
+    fs->eng.win_reason = static_cast<int8_t>(win_reason);
+}
+
+int bjg_event_size() {
+    return static_cast<int>(sizeof(bjg::EngineEvent));
+}
+
+void bjg_dump_engine_state(
+    const bjg::FastState* fs,
+    int* out_scalars,           // [turn, weather, morale, phase, side_to_move, winner, win_reason,
+                                //  passed_mask, opt_bombard, combat_active, combat_attacker,
+                                //  combat_defender, combat_contrib_len, advance_len, advance_cell,
+                                //  bombard_shots, after_bombard_unit, after_bombard_target,
+                                //  after_bombard_crossed] (19 ints)
+    int8_t* out_unit_face,      // N_UNITS
+    int8_t* out_unit_status,    // N_UNITS
+    int8_t* out_unit_cell,      // N_UNITS
+    uint8_t* out_unit_activated,// N_UNITS
+    int8_t* out_combat_contribs,// 6
+    int8_t* out_advance_queue   // 6
+) {
+    using namespace bjg;
+    const EngineState& s = fs->eng;
+    out_scalars[0] = s.turn;
+    out_scalars[1] = s.weather;
+    out_scalars[2] = s.morale;
+    out_scalars[3] = s.phase;
+    out_scalars[4] = s.side_to_move;
+    out_scalars[5] = s.winner;
+    out_scalars[6] = s.win_reason;
+    out_scalars[7] = s.passed_mask;
+    out_scalars[8] = s.opt_bombard;
+    out_scalars[9] = s.combat_active;
+    out_scalars[10] = s.combat_attacker;
+    out_scalars[11] = s.combat_defender;
+    out_scalars[12] = s.combat_contrib_len;
+    out_scalars[13] = s.advance_len;
+    out_scalars[14] = s.advance_cell;
+    out_scalars[15] = s.bombard_shots;
+    out_scalars[16] = s.after_bombard_unit;
+    out_scalars[17] = s.after_bombard_target;
+    out_scalars[18] = s.after_bombard_crossed;
+
+    std::memcpy(out_unit_face, s.unit_face, N_UNITS);
+    std::memcpy(out_unit_status, s.unit_status, N_UNITS);
+    std::memcpy(out_unit_cell, s.unit_cell, N_UNITS);
+    std::memcpy(out_unit_activated, s.unit_activated, N_UNITS);
+    std::memcpy(out_combat_contribs, s.combat_contribs, 6);
+    std::memcpy(out_advance_queue, s.advance_queue, 6);
+}
+
+// Direct single-pass step with real dice callback and structured event recording.
+// Returns 0 on success, -1 on illegal action, or non-zero DiceCallback error code.
+int bjg_step_direct(
+    bjg::FastState* fs,
+    int32_t action,
+    bjg::DiceCallback cb,
+    void* user_data,
+    bjg::EngineEvent* out_events,
+    int max_events,
+    int* out_n_events
+) {
+    using namespace bjg;
+    if (out_n_events) *out_n_events = 0;
+    if (action < 0 || action >= G.n_actions) return -1;
+
+    int32_t legal[4096];
+    int n_legal = compute_legal_actions(*fs, legal);
+    if (!std::binary_search(legal, legal + n_legal, action)) {
+        return -1;
+    }
+
+    EngineState trial = fs->eng;
+    DiceReplay dr;
+    dr.cb = cb;
+    dr.cb_user = user_data;
+    EventBuf eb{out_events, max_events, 0};
+    EventBuf* ev_ptr = (out_events != nullptr && max_events > 0) ? &eb : nullptr;
+
+    apply_engine_action(trial, G.actions[action], dr, ev_ptr);
+    if (dr.cb_error != 0) {
+        return dr.cb_error;
+    }
+
+    fs->eng = trial;
+    fs->pending_action = -1;
+    fs->pending_dice_len = 0;
+    fs->chance_req = {DICE_NONE, 0, 0, 0, 0};
+    if (out_n_events) *out_n_events = eb.count;
+    return 0;
+}
+
+int bjg_is_fear(const bjg::FastState* fs, int unit) {
+    return bjg::is_fear(fs->eng, unit) ? 1 : 0;
+}
+
+int bjg_is_fear_raw(int morale, int unit) {
+    return (bjg::G.units[unit].side == bjg::SIDE_JP &&
+            (morale == 2 || morale == 3) &&
+            bjg::G.units[unit].shake == morale) ? 1 : 0;
+}
+
+int bjg_first_player(const bjg::FastState* fs) {
+    const bjg::EngineState& s = fs->eng;
+    return (s.turn == 1) ? bjg::SIDE_JP : ((s.morale <= 4) ? bjg::SIDE_JP : bjg::SIDE_MING);
+}
+
+int bjg_flank_bonus(const bjg::FastState* fs, int att, int def, int8_t out_contribs[6]) {
+    return bjg::compute_flank_bonus(fs->eng, att, def, out_contribs);
+}
+
+int bjg_retreat_cells(const bjg::FastState* fs, int unit, int8_t out_cells[6]) {
+    using namespace bjg;
+    const EngineState& s = fs->eng;
+    int8_t ucell = s.unit_cell[unit];
+    if (ucell < 0) return 0;
+    uint8_t rmask = RETREAT_MASK[G.units[unit].side];
+    int cnt = 0;
+    for (int i = 0; i < G.nb_count[ucell]; ++i) {
+        if (rmask & (1u << G.nb_dir[ucell][i])) {
+            int8_t nb = G.nb_cell[ucell][i];
+            if (s.occ[nb] < 0) {
+                out_cells[cnt++] = nb;
+            }
+        }
+    }
+    return cnt;
+}
+
+void bjg_apply_move_direct(
+    bjg::FastState* fs, int unit, const int8_t* path, int path_len,
+    bjg::EngineEvent* out_events, int max_events, int* out_n_events
+) {
+    using namespace bjg;
+    EventBuf eb{out_events, max_events, 0};
+    EventBuf* ev_ptr = (out_events != nullptr && max_events > 0) ? &eb : nullptr;
+    apply_move(fs->eng, unit, path, path_len, ev_ptr);
+    if (out_n_events) *out_n_events = eb.count;
+}
+
+int bjg_resolve_attack_direct(
+    const bjg::FastState* fs, int att, int def, int frm, int move_crossed,
+    bjg::DiceCallback cb, void* user_data,
+    int* out_win, int8_t out_contribs[6], int* out_n_contribs,
+    bjg::EngineEvent* out_events, int max_events, int* out_n_events
+) {
+    using namespace bjg;
+    DiceReplay dr;
+    dr.cb = cb;
+    dr.cb_user = user_data;
+    EventBuf eb{out_events, max_events, 0};
+    EventBuf* ev_ptr = (out_events != nullptr && max_events > 0) ? &eb : nullptr;
+    int bonus = 0;
+    bool win = resolve_attack_core(fs->eng, att, def, static_cast<int8_t>(frm),
+                                   move_crossed != 0, dr, ev_ptr, bonus, out_contribs);
+    if (dr.cb_error != 0) return dr.cb_error;
+    if (out_win) *out_win = win ? 1 : 0;
+    if (out_n_contribs) *out_n_contribs = bonus;
+    if (out_n_events) *out_n_events = eb.count;
+    return 0;
+}
+
+int bjg_begin_turn_direct(
+    bjg::FastState* fs, bjg::DiceCallback cb, void* user_data,
+    bjg::EngineEvent* out_events, int max_events, int* out_n_events
+) {
+    using namespace bjg;
+    DiceReplay dr;
+    dr.cb = cb;
+    dr.cb_user = user_data;
+    EventBuf eb{out_events, max_events, 0};
+    EventBuf* ev_ptr = (out_events != nullptr && max_events > 0) ? &eb : nullptr;
+    begin_turn(fs->eng, dr, ev_ptr);
+    if (dr.cb_error != 0) return dr.cb_error;
+    if (out_n_events) *out_n_events = eb.count;
+    return 0;
+}
+
+int bjg_end_action_direct(
+    bjg::FastState* fs, bjg::DiceCallback cb, void* user_data,
+    bjg::EngineEvent* out_events, int max_events, int* out_n_events
+) {
+    using namespace bjg;
+    DiceReplay dr;
+    dr.cb = cb;
+    dr.cb_user = user_data;
+    EventBuf eb{out_events, max_events, 0};
+    EventBuf* ev_ptr = (out_events != nullptr && max_events > 0) ? &eb : nullptr;
+    end_action(fs->eng, dr, ev_ptr);
+    if (dr.cb_error != 0) return dr.cb_error;
+    if (out_n_events) *out_n_events = eb.count;
+    return 0;
+}
+
+int bjg_prune_advance_direct(
+    bjg::FastState* fs, bjg::DiceCallback cb, void* user_data,
+    bjg::EngineEvent* out_events, int max_events, int* out_n_events
+) {
+    using namespace bjg;
+    DiceReplay dr;
+    dr.cb = cb;
+    dr.cb_user = user_data;
+    EventBuf eb{out_events, max_events, 0};
+    EventBuf* ev_ptr = (out_events != nullptr && max_events > 0) ? &eb : nullptr;
+    prune_advance(fs->eng, dr, ev_ptr);
+    if (dr.cb_error != 0) return dr.cb_error;
+    if (out_n_events) *out_n_events = eb.count;
+    return 0;
+}
+
+void bjg_morale_shift_direct(
+    bjg::FastState* fs, int delta, int reason,
+    bjg::EngineEvent* out_events, int max_events, int* out_n_events
+) {
+    using namespace bjg;
+    EventBuf eb{out_events, max_events, 0};
+    EventBuf* ev_ptr = (out_events != nullptr && max_events > 0) ? &eb : nullptr;
+    morale_shift(fs->eng, delta, static_cast<int8_t>(reason), ev_ptr);
+    if (out_n_events) *out_n_events = eb.count;
+}
+
+void bjg_eliminate_direct(
+    bjg::FastState* fs, int unit, int reason,
+    bjg::EngineEvent* out_events, int max_events, int* out_n_events
+) {
+    using namespace bjg;
+    EventBuf eb{out_events, max_events, 0};
+    EventBuf* ev_ptr = (out_events != nullptr && max_events > 0) ? &eb : nullptr;
+    eliminate_unit(fs->eng, unit, static_cast<int8_t>(reason), ev_ptr);
+    if (out_n_events) *out_n_events = eb.count;
 }
 
 }  // extern "C"

@@ -16,16 +16,17 @@
 
 ---
 
-## 2. 双核心维护铁律（最高优先级）
+## 2. 单一规则核心架构（最高优先级）
 
-本项目同时维护两套规则引擎：
-1. **`core/bjg_core/`（Python 权威源）**：供 Godot UI (`core/server.py`)、OpenSpiel 封装 (`rl/bjg_spiel.py`) 与测试基准使用。
-2. **`core/bjg_fast/`（C++17 加速核心）**：供 AlphaZero 训练、教师蒸馏、实时 Elo 联赛与人机对弈 (`FastAZBot`) 使用。
+本项目采用 **C++17 单一规则核心（Single Source of Truth）+ Python 薄适配层**：
+1. **`core/bjg_fast/bjg_fast.cpp`（唯一规则事实源）**：实现全部游戏规则、合法动作枚举、状态转移、胜负判定、观测张量与可选结构化事件流，同时服务 AlphaZero 训练/MCTS、教师蒸馏、实时 Elo 联赛、人机推理与 Godot UI。
+2. **`core/bjg_core/`（Python 薄适配层）**：静态数据（`data.py`）、六角格几何（`hex.py`）与 `Game` 封装（`state.py`）。`Game` 不再重复实现规则逻辑，全部规则计算直接委托给 `core/bjg_fast/`，仅负责 `obs()` 格式化、`random.Random` / `dice_hook` 掷骰回调、事件翻译与 JSON 存读档。
 
-> **任何游戏规则逻辑修改，必须同步修改 `core/bjg_core/` 和 `core/bjg_fast/` 两端，并运行影子校验确保 100% 逐帧一致（观测误差 `0.000e+00`），严禁只改一端！**
+> **任何游戏规则逻辑修改，只需修改 `core/bjg_fast/bjg_fast.cpp`（并重新编译 `.dylib`），然后运行全量规则测试、C++ MCTS 校验与 Godot 冒烟测试即可，不存在双核心分叉隐患。**
 
 ```bash
-# 改规则或改 C++ 核心后必跑（含 250 局双核心影子比对 + C++ MCTS 校验）
+# 改规则或改 C++ 核心后必跑（含全量规则单测 + 封装一致性校验 + C++ MCTS + RL）
+bash core/bjg_fast/build.sh && bash core/bjg_fast/build_mcts.sh
 PYTHONPATH=core:. .venv/bin/python -m pytest core/tests/ rl/test_rl.py -q
 ```
 
@@ -35,8 +36,8 @@ PYTHONPATH=core:. .venv/bin/python -m pytest core/tests/ rl/test_rl.py -q
 
 | 模块 | 职责与关键事实 |
 | :--- | :--- |
-| `core/bjg_core/` | 权威规则引擎（确定性 RNG、进场/移动/战斗/侧翼抵消/畏战/撤退/进占/黄星士气/车营炮击）。阵营标识为字符串 `"JP"` / `"MING"`。 |
-| `core/bjg_fast/` | `bjg_fast.cpp`（168B POD `FastState`）+ `mcts_fast.cpp`（Arena 32B `MCTSNode` + 8B `MCTSEdge` + 138B 哈希缓存 + Virtual Loss + 子树复用）。阵营标识为整数 `0` (JP) / `1` (MING)。 |
+| `core/bjg_core/` | Python 薄适配层（静态数据/六角格几何/`Game` 封装：确定性 RNG 回调、`obs()` 格式化、事件翻译与 JSON 存读档；全部规则委托给 `bjg_fast`）。阵营标识为字符串 `"JP"` / `"MING"`。 |
+| `core/bjg_fast/` | **唯一规则核心** `bjg_fast.cpp`（POD `FastState` + 可选结构化事件流）+ `mcts_fast.cpp`（Arena 32B `MCTSNode` + 8B `MCTSEdge` + 哈希缓存 + Virtual Loss + 子树复用）。阵营标识为整数 `0` (JP) / `1` (MING)。 |
 | `rl/bjg_env.py` | 固定离散动作表（**`20,879` 动作**，已移除 `pass` 死动作）与视角旋转观测编码（`board [33, 6, 8]` + `global [94]`）。 |
 | `rl/bjg_spiel.py` | OpenSpiel 封装（`"python_bjg"`，显式随机机会节点 `EXPLICIT_STOCHASTIC`），供外部 Bot 插件统一调用。 |
 | `rl/bjg_net.py` | `BjgNet`：空间保留 Hex-ResNet，`HexConv` 融合为单次原生 `F.linear` GEMM；推理使用 `forward_embed()` + 稀疏合法动作 `p_head`。 |
