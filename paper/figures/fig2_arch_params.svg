@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 380" width="820" height="380">
+<defs><style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1f2937; }
+.title { font-size: 15.5px; font-weight: 700; }
+.subtitle { font-size: 11px; fill: #4b5563; }
+.panel { font-size: 13px; font-weight: 700; fill: #111827; }
+.lbl { font-size: 11.5px; font-weight: 600; }
+.val { font-size: 11px; fill: #374151; }
+.inbar { font-size: 10.5px; font-weight: 700; fill: #ffffff; }
+</style></defs>
+<rect width="820" height="380" fill="#ffffff" rx="8"/>
+<text x="28" y="28" class="title">Figure 2. "Shrink-Head, Grow-Trunk" Architecture Ablation: BjgNet v1 vs. BjgNetV2</text>
+<text x="28" y="45" class="subtitle">Replacing the dense 20,879-way linear policy head with Shogi-style 118-plane spatial factorized slots saves 26.6% parameters while gaining +170.1 Elo</text>
+<text x="28" y="74" class="panel">(a) Parameter Budget Allocation (Millions)</text>
+<text x="28" y="99" class="lbl">BjgNet v1 (v2) — 3.22M total params</text>
+<rect x="28.0" y="106" width="38.0" height="46" fill="#2563eb" stroke="#ffffff" stroke-width="1.2" rx="2"/>
+<rect x="66.0" y="106" width="313.1" height="46" fill="#ef4444" stroke="#ffffff" stroke-width="1.2" rx="2"/>
+<text x="222.6" y="133.0" text-anchor="middle" class="inbar">Dense Policy Head 87.3%</text>
+<rect x="379.1" y="106" width="7.4" height="46" fill="#10b981" stroke="#ffffff" stroke-width="1.2" rx="2"/>
+<text x="392.5" y="133.0" class="val">3.22M</text>
+<text x="28" y="195" class="lbl">BjgNetV2 (v3) — 2.36M total params</text>
+<rect x="28.0" y="202" width="118.2" height="46" fill="#2563eb" stroke="#ffffff" stroke-width="1.2" rx="2"/>
+<text x="87.1" y="229.0" text-anchor="middle" class="inbar">Trunk 44.9%</text>
+<rect x="146.2" y="202" width="113.4" height="46" fill="#f59e0b" stroke="#ffffff" stroke-width="1.2" rx="2"/>
+<text x="202.9" y="229.0" text-anchor="middle" class="inbar">Spatial+Res Policy 43.1%</text>
+<rect x="259.7" y="202" width="31.3" height="46" fill="#10b981" stroke="#ffffff" stroke-width="1.2" rx="2"/>
+<text x="297.0" y="229.0" class="val">2.36M</text>
+<rect x="28" y="300" width="12" height="12" fill="#2563eb" rx="2"/>
+<text x="45" y="310" class="val">Hex-ResNet Trunk (+GPool in V2)</text>
+<rect x="226" y="300" width="12" height="12" fill="#ef4444" rx="2"/>
+<text x="243" y="310" class="val">Dense Linear Policy Head (v1)</text>
+<rect x="28" y="322" width="12" height="12" fill="#f59e0b" rx="2"/>
+<text x="45" y="332" class="val">Shogi-Style Spatial + Rank-32 Policy (V2)</text>
+<rect x="226" y="322" width="12" height="12" fill="#10b981" rx="2"/>
+<text x="243" y="332" class="val">Value Head</text>
+<text x="485" y="74" class="panel">(b) Peak League Elo &amp; Search Scaling</text>
+<line x1="485" y1="270.7" x2="785" y2="270.7" stroke="#e5e7eb" stroke-width="1"/>
+<text x="477" y="274.7" text-anchor="end" class="val">1400</text>
+<line x1="485" y1="214.1" x2="785" y2="214.1" stroke="#e5e7eb" stroke-width="1"/>
+<text x="477" y="218.1" text-anchor="end" class="val">1500</text>
+<line x1="485" y1="157.6" x2="785" y2="157.6" stroke="#e5e7eb" stroke-width="1"/>
+<text x="477" y="161.6" text-anchor="end" class="val">1600</text>
+<line x1="485" y1="101.0" x2="785" y2="101.0" stroke="#e5e7eb" stroke-width="1"/>
+<text x="477" y="105.0" text-anchor="end" class="val">1700</text>
+<line x1="485" y1="299" x2="785" y2="299" stroke="#9ca3af" stroke-width="1.2"/>
+<rect x="506.6" y="211.5" width="48" height="87.5" fill="#7c3aed" rx="4"/>
+<text x="530.6" y="205.5" text-anchor="middle" class="lbl" fill="#7c3aed">1504.6</text>
+<text x="530.6" y="315" text-anchor="middle" class="val">v1 Peak</text>
+<text x="530.6" y="329" text-anchor="middle" class="val">(192 sims)</text>
+<rect x="576.2" y="205.6" width="48" height="93.4" fill="#60a5fa" rx="4"/>
+<text x="600.2" y="199.6" text-anchor="middle" class="lbl" fill="#60a5fa">1515.0</text>
+<text x="600.2" y="315" text-anchor="middle" class="val">V2 Distill</text>
+<text x="600.2" y="329" text-anchor="middle" class="val">(192 sims)</text>
+<rect x="645.8" y="151.7" width="48" height="147.3" fill="#3b82f6" rx="4"/>
+<text x="669.8" y="145.7" text-anchor="middle" class="lbl" fill="#3b82f6">1610.4</text>
+<text x="669.8" y="315" text-anchor="middle" class="val">V2 + RL</text>
+<text x="669.8" y="329" text-anchor="middle" class="val">(48 sims)</text>
+<rect x="715.4" y="114.7" width="48" height="184.3" fill="#1d4ed8" rx="4"/>
+<text x="739.4" y="108.7" text-anchor="middle" class="lbl" fill="#1d4ed8">1675.8</text>
+<text x="739.4" y="315" text-anchor="middle" class="val">V2 + RL</text>
+<text x="739.4" y="329" text-anchor="middle" class="val">(192 sims)</text>
+<text x="635.0" y="100" text-anchor="middle" class="lbl" fill="#1d4ed8">+170.1 Elo vs v1 (−26.6% params)</text>
+</svg>

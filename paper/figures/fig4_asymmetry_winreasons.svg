@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 370" width="840" height="370">
+<defs><style>
+text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; fill: #1f2937; }
+.title { font-size: 15.5px; font-weight: 700; }
+.subtitle { font-size: 11px; fill: #4b5563; }
+.panel { font-size: 12.5px; font-weight: 700; }
+.lbl { font-size: 11px; font-weight: 600; }
+.val { font-size: 10.5px; fill: #4b5563; }
+</style></defs>
+<rect width="840" height="370" fill="#ffffff" rx="8"/>
+<text x="28" y="28" class="title">Figure 4. Empirical Game-Balance &amp; Victory Mode Analysis (26,556 League Games)</text>
+<text x="28" y="45" class="subtitle">Joint Bradley-Terry MLE reveals a persistent +96.6 Elo structural advantage for Ming (62.6% vs. 37.4% overall)</text>
+<text x="28" y="74" class="panel">(a) Terminal Victory Condition Distribution</text>
+<text x="147" y="102" text-anchor="end" class="lbl">Turn 8 Morale Track</text>
+<rect x="155" y="88" width="214.3" height="22" fill="#4f46e5" rx="3"/>
+<text x="375.3" y="103" class="val">38.3% (10,170)</text>
+<text x="147" y="142" text-anchor="end" class="lbl">JP Morale Collapse (&lt;1)</text>
+<rect x="155" y="128" width="144.1" height="22" fill="#dc2626" rx="3"/>
+<text x="305.1" y="143" class="val">25.8% (6,839)</text>
+<text x="147" y="182" text-anchor="end" class="lbl">Li Rusong KIA (JP Win)</text>
+<rect x="155" y="168" width="81.2" height="22" fill="#2563eb" rx="3"/>
+<text x="242.2" y="183" class="val">14.5% (3,854)</text>
+<text x="147" y="222" text-anchor="end" class="lbl">Takakage KIA (MING Win)</text>
+<rect x="155" y="208" width="80.1" height="22" fill="#ea580c" rx="3"/>
+<text x="241.1" y="223" class="val">14.3% (3,802)</text>
+<text x="147" y="262" text-anchor="end" class="lbl">MING Morale Collapse (&gt;8)</text>
+<rect x="155" y="248" width="30.3" height="22" fill="#0891b2" rx="3"/>
+<text x="191.3" y="263" class="val">5.4% (1,437)</text>
+<text x="147" y="302" text-anchor="end" class="lbl">Ukita KIA (MING Win)</text>
+<rect x="155" y="288" width="9.6" height="22" fill="#f59e0b" rx="3"/>
+<text x="170.6" y="303" class="val">1.7% (454)</text>
+<text x="500" y="74" class="panel">(b) Faction Win Rate Across Agent Tiers</text>
+<line x1="500" y1="296.0" x2="805" y2="296.0" stroke="#e5e7eb"/>
+<text x="492" y="300.0" text-anchor="end" class="val">0%</text>
+<line x1="500" y1="243.5" x2="805" y2="243.5" stroke="#e5e7eb"/>
+<text x="492" y="247.5" text-anchor="end" class="val">25%</text>
+<line x1="500" y1="191.0" x2="805" y2="191.0" stroke="#9ca3af" stroke-dasharray="4,3"/>
+<text x="492" y="195.0" text-anchor="end" class="val">50%</text>
+<line x1="500" y1="138.5" x2="805" y2="138.5" stroke="#e5e7eb"/>
+<text x="492" y="142.5" text-anchor="end" class="val">75%</text>
+<line x1="500" y1="86.0" x2="805" y2="86.0" stroke="#e5e7eb"/>
+<text x="492" y="90.0" text-anchor="end" class="val">100%</text>
+<line x1="500" y1="296" x2="805" y2="296" stroke="#9ca3af"/>
+<rect x="512.1" y="217.4" width="24" height="78.6" fill="#dc2626" rx="3"/>
+<text x="524.1" y="213.4" text-anchor="middle" class="val" fill="#dc2626">37%</text>
+<rect x="540.1" y="164.6" width="24" height="131.4" fill="#2563eb" rx="3"/>
+<text x="552.1" y="160.6" text-anchor="middle" class="val" fill="#2563eb">63%</text>
+<text x="538.1" y="312" text-anchor="middle" class="val">Overall</text>
+<text x="538.1" y="325" text-anchor="middle" class="val">(26.5k)</text>
+<rect x="588.4" y="179.3" width="24" height="116.7" fill="#dc2626" rx="3"/>
+<text x="600.4" y="175.3" text-anchor="middle" class="val" fill="#dc2626">56%</text>
+<rect x="616.4" y="152.7" width="24" height="143.3" fill="#2563eb" rx="3"/>
+<text x="628.4" y="148.7" text-anchor="middle" class="val" fill="#2563eb">68%</text>
+<text x="614.4" y="312" text-anchor="middle" class="val">Python</text>
+<text x="614.4" y="325" text-anchor="middle" class="val">Top Bot</text>
+<rect x="664.6" y="215.8" width="24" height="80.2" fill="#dc2626" rx="3"/>
+<text x="676.6" y="211.8" text-anchor="middle" class="val" fill="#dc2626">38%</text>
+<rect x="692.6" y="150.7" width="24" height="145.3" fill="#2563eb" rx="3"/>
+<text x="704.6" y="146.7" text-anchor="middle" class="val" fill="#2563eb">69%</text>
+<text x="690.6" y="312" text-anchor="middle" class="val">C++ 8-ply</text>
+<text x="690.6" y="325" text-anchor="middle" class="val">RiskM_v3</text>
+<rect x="740.9" y="223.4" width="24" height="72.6" fill="#dc2626" rx="3"/>
+<text x="752.9" y="219.4" text-anchor="middle" class="val" fill="#dc2626">35%</text>
+<rect x="768.9" y="143.0" width="24" height="153.0" fill="#2563eb" rx="3"/>
+<text x="780.9" y="139.0" text-anchor="middle" class="val" fill="#2563eb">73%</text>
+<text x="766.9" y="312" text-anchor="middle" class="val">BjgNetV2</text>
+<text x="766.9" y="325" text-anchor="middle" class="val">v3_0129</text>
+<rect x="663" y="90" width="138" height="24" fill="#fff" fill-opacity="0.9" stroke="#d1d5db" rx="4"/>
+<rect x="671" y="96" width="10" height="10" fill="#dc2626" rx="2"/>
+<text x="685" y="105" class="val">JP</text>
+<rect x="719" y="96" width="10" height="10" fill="#2563eb" rx="2"/>
+<text x="733" y="105" class="val">MING</text>
+</svg>
