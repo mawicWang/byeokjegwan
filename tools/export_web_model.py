@@ -56,35 +56,46 @@ def _cell_to_idx(c) -> int:
 
 def fetch_top_nn_from_league(api_url: str, min_games: int) -> dict:
     """Query the Elo league API and return the highest-Elo neural-network entry."""
+    import re
     with urllib.request.urlopen(api_url, timeout=10) as resp:
         state = json.loads(resp.read().decode("utf-8"))
 
-    standings = state.get("standings", [])
+    rows = state.get("leaderboard") or state.get("standings") or []
     candidates = []
-    for row in standings:
+    relaxed = []
+    for row in rows:
+        kind = str(row.get("kind") or "")
         src = str(row.get("source") or "")
-        if not src.endswith(".pt"):
+        if kind and kind != "nn":
             continue
-        p = ROOT / src
-        if not p.exists():
-            continue
-        games = int(row.get("games", 0))
-        if games < min_games:
-            continue
-        candidates.append((float(row.get("elo", 0.0)), games, row))
+        p = ROOT / src if src.endswith(".pt") else None
+        if p is None or not p.exists():
+            m = re.match(r"^(v\d+)_iter_(\d+)", str(row.get("name") or ""))
+            if not m:
+                continue
+            cand = ROOT / "runs_az" / m.group(1) / "snapshots" / f"net_iter{int(m.group(2)):04d}.pt"
+            if not cand.exists():
+                continue
+            p = cand
+            src = str(cand.relative_to(ROOT))
+        norm = dict(row)
+        norm["source"] = src
+        if "ci" not in norm and norm.get("ci95") is not None:
+            norm["ci"] = float(norm["ci95"])
+        if "wr" not in norm and norm.get("winrate") is not None:
+            norm["wr"] = round(float(norm["winrate"]) * 100.0, 1)
+        games = int(norm.get("games", 0))
+        elo = float(norm.get("elo", 0.0))
+        relaxed.append((elo, games, norm))
+        if games >= min_games:
+            candidates.append((elo, games, norm))
 
-    if not candidates:
-        # Relax min_games if nothing meets the threshold
-        for row in standings:
-            src = str(row.get("source") or "")
-            if src.endswith(".pt") and (ROOT / src).exists():
-                candidates.append((float(row.get("elo", 0.0)), int(row.get("games", 0)), row))
-
-    if not candidates:
+    pool = candidates if candidates else relaxed
+    if not pool:
         raise RuntimeError(f"No valid neural network checkpoints found in league API {api_url}")
 
-    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    return candidates[0][2]
+    pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return pool[0][2]
 
 
 def build_init_data() -> dict:

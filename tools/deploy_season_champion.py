@@ -1,22 +1,18 @@
-"""One-click & watch-mode deployer for publishing the Elo league season champion to GitHub Pages.
+"""One-click & hourly watch-mode deployer for publishing the highest-Elo NN model to GitHub Pages.
 
-Monitors the live league API (`http://127.0.0.1:8050/api/state`). Whenever a
-season ends and a new season starts (`seasons[-1].season` advances), it exports
-the ended season's champion neural-network checkpoint to ONNX, verifies accuracy
-against PyTorch, updates ONLY `data/model.onnx` and `data/model_meta.json` on
-the `gh-pages` branch (fast ~15s deploy without rebuilding Godot Web unless
-`--full` is passed), and records state so the same season/champion is not
-re-deployed redundantly.
+Polls the live league API (`http://127.0.0.1:8050/api/state`) periodically (default:
+every 3600s / 1 hour). Supports both the new unified league schema (`kind=="nn"`,
+`ci95`, `winrate`, `leaderboard`/`standings`) and the legacy schema (`source`, `ci`, `wr`).
 
 Usage:
-    # One-click deploy the latest finished season champion (fast model-only)
+    # One-click deploy the current top-Elo NN immediately (fast model-only update)
     PYTHONPATH=core:. .venv/bin/python tools/deploy_season_champion.py
 
-    # Force deploy even if this season or champion was already deployed
+    # Force deploy even if the same model name was already deployed
     PYTHONPATH=core:. .venv/bin/python tools/deploy_season_champion.py --force
 
-    # Watch continuously and auto-deploy after each season rollover
-    PYTHONPATH=core:. .venv/bin/python tools/deploy_season_champion.py --watch
+    # Watch continuously and deploy the current strongest NN every hour
+    PYTHONPATH=core:. .venv/bin/python tools/deploy_season_champion.py --watch --interval 3600
 
     # Dry run check (no git push)
     PYTHONPATH=core:. .venv/bin/python tools/deploy_season_champion.py --dry-run
@@ -27,7 +23,7 @@ import argparse
 import datetime as dt
 import fcntl
 import json
-import os
+import re
 import shutil
 import subprocess
 import sys
@@ -75,70 +71,72 @@ def save_last_state(info: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
-def resolve_champion_ckpt(state: dict, season_entry: dict | None) -> tuple[str, Path, dict]:
-    """Find the checkpoint path and metadata for the season champion (with Elo #1 fallback)."""
-    standings = state.get("standings", [])
-    by_name = {r.get("name"): r for r in standings}
+def _infer_ckpt_path(row: dict) -> Path | None:
+    src = str(row.get("source") or "")
+    if src.endswith(".pt"):
+        p = ROOT / src
+        if p.exists():
+            return p
+    name = str(row.get("name") or "")
+    m = re.match(r"^(v\d+)_iter_(\d+)", name)
+    if m:
+        run_name, iter_s = m.group(1), int(m.group(2))
+        cand = ROOT / "runs_az" / run_name / "snapshots" / f"net_iter{iter_s:04d}.pt"
+        if cand.exists():
+            return cand
+    return None
 
-    if season_entry:
-        champ_name = str(season_entry.get("champion") or "")
-        row = by_name.get(champ_name)
-        if row:
-            src = str(row.get("source") or "")
-            p = ROOT / src
-            if src.endswith(".pt") and p.exists():
-                return champ_name, p, {
-                    "name": champ_name,
-                    "elo": float(season_entry.get("champion_elo", row.get("elo", 0.0))),
-                    "ci": float(row.get("ci", 0.0)),
-                    "games": int(row.get("games", 0)),
-                    "wr": float(row.get("wr", 0.0)),
-                    "jp_wr": float(row.get("jp_wr", 0.0)),
-                    "mg_wr": float(row.get("mg_wr", 0.0)),
-                    "source": src,
-                    "season": int(season_entry.get("season", 0)),
-                }
 
-        # Fallback: infer snapshot path from naming pattern like v3_iter_0129_s192
-        import re
-        m = re.match(r"^(v\d+)_iter_(\d+)", champ_name)
-        if m:
-            run_name, iter_s = m.group(1), int(m.group(2))
-            cand = ROOT / "runs_az" / run_name / "snapshots" / f"net_iter{iter_s:04d}.pt"
-            if cand.exists():
-                return champ_name, cand, {
-                    "name": champ_name,
-                    "elo": float(season_entry.get("champion_elo", 0.0)),
-                    "ci": float((row or {}).get("ci", 0.0)),
-                    "games": int((row or {}).get("games", 0)),
-                    "wr": float((row or {}).get("wr", 0.0)),
-                    "jp_wr": float((row or {}).get("jp_wr", 0.0)),
-                    "mg_wr": float((row or {}).get("mg_wr", 0.0)),
-                    "source": str(cand.relative_to(ROOT)),
-                    "season": int(season_entry.get("season", 0)),
-                }
+def resolve_top_nn_ckpt(state: dict, min_games: int = 50) -> tuple[str, Path, dict]:
+    """Select the highest-Elo neural network checkpoint from the league state."""
+    rows = state.get("leaderboard") or state.get("standings") or []
+    candidates: list[tuple[float, int, dict, Path]] = []
+    relaxed: list[tuple[float, int, dict, Path]] = []
 
-    # Ultimate fallback: current Elo #1 NN in standings
-    nn_rows = [
-        r for r in standings
-        if str(r.get("source") or "").endswith(".pt") and (ROOT / str(r.get("source"))).exists()
-    ]
-    if not nn_rows:
-        raise RuntimeError("No valid neural-network checkpoint found in league standings")
-    nn_rows.sort(key=lambda r: (float(r.get("elo", 0.0)), int(r.get("games", 0))), reverse=True)
-    top = nn_rows[0]
-    src = str(top["source"])
-    return str(top["name"]), ROOT / src, {
+    for row in rows:
+        kind = str(row.get("kind") or "")
+        src = str(row.get("source") or "")
+        if kind and kind != "nn":
+            continue
+        if not kind and not src.endswith(".pt"):
+            # Fallback heuristic if neither kind nor .pt source is present
+            if not re.match(r"^v\d+_iter_\d+", str(row.get("name") or "")):
+                continue
+        p = _infer_ckpt_path(row)
+        if p is None:
+            continue
+        elo = float(row.get("elo", 0.0))
+        games = int(row.get("games", 0))
+        relaxed.append((elo, games, row, p))
+        if games >= min_games:
+            candidates.append((elo, games, row, p))
+
+    pool = candidates if candidates else relaxed
+    if not pool:
+        raise RuntimeError("No valid neural-network checkpoint found in league API")
+
+    pool.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    elo, games, top, ckpt_path = pool[0]
+
+    # Normalize winrate (new schema uses 0..1 'winrate'; legacy uses 0..100 'wr')
+    if "winrate" in top and top["winrate"] is not None:
+        wr = round(float(top["winrate"]) * 100.0, 1)
+    else:
+        wr = float(top.get("wr", 0.0))
+    ci = float(top.get("ci95") if top.get("ci95") is not None else top.get("ci", 0.0))
+
+    meta_base = {
         "name": str(top["name"]),
-        "elo": float(top.get("elo", 0.0)),
-        "ci": float(top.get("ci", 0.0)),
-        "games": int(top.get("games", 0)),
-        "wr": float(top.get("wr", 0.0)),
+        "elo": round(elo, 1),
+        "ci": round(ci, 1),
+        "games": games,
+        "wr": wr,
         "jp_wr": float(top.get("jp_wr", 0.0)),
         "mg_wr": float(top.get("mg_wr", 0.0)),
-        "source": src,
-        "season": int(season_entry.get("season", 0)) if season_entry else int(state.get("season", 0)),
+        "source": str(ckpt_path.relative_to(ROOT)) if ckpt_path.is_relative_to(ROOT) else str(ckpt_path),
+        "train_iter": int(state.get("train_iter", 0)),
     }
+    return str(top["name"]), ckpt_path, meta_base
 
 
 def export_model_files(ckpt_path: Path, meta_base: dict, out_dir: Path) -> dict:
@@ -178,10 +176,7 @@ def push_model_only_to_gh_pages(
         shutil.copy2(out_dir / "model_meta.json", data_dir / "model_meta.json")
         (wt / ".nojekyll").touch()
 
-        msg = (
-            f"deploy: S{meta.get('season', '?')} champion {meta['name']} "
-            f"(Elo {meta.get('elo', 0):.1f})"
-        )
+        msg = f"deploy: Elo #1 {meta['name']} (Elo {meta.get('elo', 0):.1f})"
         subprocess.check_call(["git", "-C", str(wt), "add", "data/model.onnx", "data/model_meta.json", ".nojekyll"])
         diff_rc = subprocess.call(["git", "-C", str(wt), "diff", "--cached", "--quiet"])
         if diff_rc == 0:
@@ -206,10 +201,7 @@ def push_full_build_to_gh_pages(repo_url: str, branch: str, meta: dict, dry_run:
         (wt / ".nojekyll").touch()
         subprocess.check_call(["git", "-C", str(wt), "init", "-b", branch], stdout=subprocess.DEVNULL)
         subprocess.check_call(["git", "-C", str(wt), "add", "-A"])
-        msg = (
-            f"deploy(full): S{meta.get('season', '?')} champion {meta['name']} "
-            f"(Elo {meta.get('elo', 0):.1f})"
-        )
+        msg = f"deploy(full): Elo #1 {meta['name']} (Elo {meta.get('elo', 0):.1f})"
         subprocess.check_call(["git", "-C", str(wt), "commit", "-m", msg], stdout=subprocess.DEVNULL)
         subprocess.check_call(["git", "-C", str(wt), "remote", "add", "origin", repo_url])
         if dry_run:
@@ -241,39 +233,24 @@ def wait_for_pages_built(gh_repo: str, timeout_s: int = 120) -> str:
 
 
 def maybe_deploy_once(args: argparse.Namespace) -> bool:
-    """Check league state and deploy if a new season champion should be published."""
+    """Check league state and deploy the highest-Elo NN if changed (or forced)."""
     state = fetch_league_state(args.api)
-    seasons = state.get("seasons", [])
-    latest_season_entry = seasons[-1] if seasons else None
-    latest_season_num = int(latest_season_entry["season"]) if latest_season_entry else int(state.get("season", 0))
-    champ_name, ckpt_path, meta_base = resolve_champion_ckpt(state, latest_season_entry)
+    champ_name, ckpt_path, meta_base = resolve_top_nn_ckpt(state, min_games=args.min_games)
 
     last = load_last_state()
-    last_season = int(last.get("season", -1))
     last_champ = str(last.get("champion", ""))
 
-    if not args.force:
-        if latest_season_num <= last_season:
-            return False
-        if not args.always_push and champ_name == last_champ:
-            log(
-                f"Season {latest_season_num} finished, champion unchanged ({champ_name}, "
-                f"Elo {meta_base['elo']:.1f}); recording season without redundant push."
-            )
-            if not args.dry_run:
-                save_last_state({
-                    "season": latest_season_num,
-                    "champion": champ_name,
-                    "elo": meta_base["elo"],
-                    "source": meta_base["source"],
-                    "pushed": False,
-                    "updated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                })
-            return False
+    if not args.force and not args.always_push and champ_name == last_champ:
+        log(
+            f"Top NN unchanged ({champ_name}, Elo {meta_base['elo']:.1f}, "
+            f"g={meta_base['games']}, wr={meta_base['wr']:.1f}%); skipping redundant push."
+        )
+        return False
 
     log(
-        f"Deploying S{latest_season_num} champion: {champ_name} "
-        f"(Elo={meta_base['elo']:.1f}, source={meta_base['source']})"
+        f"Deploying Elo #1 NN: {champ_name} "
+        f"(Elo={meta_base['elo']:.1f} ±{meta_base['ci']:.1f}, g={meta_base['games']}, "
+        f"wr={meta_base['wr']:.1f}%, source={meta_base['source']})"
     )
 
     if args.full:
@@ -288,10 +265,13 @@ def maybe_deploy_once(args: argparse.Namespace) -> bool:
         status = wait_for_pages_built(args.gh_repo, timeout_s=120)
         log(f"GitHub Pages status: {status} -> {DEFAULT_PAGES_URL}")
         save_last_state({
-            "season": latest_season_num,
             "champion": champ_name,
             "elo": meta["elo"],
+            "ci": meta["ci"],
+            "games": meta["games"],
+            "wr": meta["wr"],
             "source": meta["source"],
+            "train_iter": meta.get("train_iter", 0),
             "onnx_size_mb": meta.get("onnx_size_mb"),
             "max_logit_err": meta.get("max_logit_err"),
             "max_val_err": meta.get("max_val_err"),
@@ -303,15 +283,16 @@ def maybe_deploy_once(args: argparse.Namespace) -> bool:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Auto-deploy Elo league season champion to GitHub Pages")
+    ap = argparse.ArgumentParser(description="Auto-deploy highest-Elo NN model to GitHub Pages")
     ap.add_argument("--api", default=DEFAULT_API, help="League API URL")
     ap.add_argument("--repo", default=DEFAULT_REPO, help="Git remote URL")
     ap.add_argument("--gh-repo", default=DEFAULT_GH_REPO, help="GitHub owner/repo for Pages status polling")
     ap.add_argument("--branch", default=DEFAULT_BRANCH, help="GitHub Pages branch")
-    ap.add_argument("--watch", action="store_true", help="Continuously watch for new seasons and auto-deploy")
-    ap.add_argument("--interval", type=int, default=30, help="Polling interval in seconds for --watch")
+    ap.add_argument("--watch", action="store_true", help="Continuously check and auto-deploy periodically")
+    ap.add_argument("--interval", type=int, default=3600, help="Polling interval in seconds for --watch (default: 3600 = 1h)")
+    ap.add_argument("--min-games", type=int, default=50, help="Minimum league games required for top NN selection")
     ap.add_argument("--full", action="store_true", help="Full rebuild (Godot + WASM + data) instead of fast model-only update")
-    ap.add_argument("--always-push", action="store_true", help="Push even if the new season champion is identical to last deployed")
+    ap.add_argument("--always-push", action="store_true", help="Push every cycle even if the top NN name is unchanged")
     ap.add_argument("--force", action="store_true", help="Force deploy immediately ignoring last state")
     ap.add_argument("--dry-run", action="store_true", help="Run export and checks without pushing")
     args = ap.parse_args()
@@ -326,19 +307,19 @@ def main() -> None:
         sys.exit(0)
 
     if not args.watch:
-        deployed = maybe_deploy_once(args)
-        if not deployed:
-            last = load_last_state()
-            log(f"Up to date (last season={last.get('season')}, champion={last.get('champion')}). Use --force to redeploy.")
+        maybe_deploy_once(args)
         return
 
-    log(f"Watching {args.api} every {args.interval}s for season rollover (Ctrl+C to stop)...")
+    log(
+        f"Watching {args.api} every {args.interval}s (min_games={args.min_games}) "
+        f"to publish top-Elo NN (Ctrl+C to stop)..."
+    )
     while True:
         try:
             maybe_deploy_once(args)
         except Exception as e:
             log(f"WARN: poll/deploy error: {e}")
-        time.sleep(max(5, args.interval))
+        time.sleep(max(30, args.interval))
 
 
 if __name__ == "__main__":
